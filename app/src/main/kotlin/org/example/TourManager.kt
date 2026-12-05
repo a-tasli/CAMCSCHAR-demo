@@ -81,6 +81,13 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    /** True from when the user starts the tour until all POIs complete, finishTour(), or resetAppState(). */
+    private val _isTourActive = MutableStateFlow(false)
+    val isTourActive: StateFlow<Boolean> = _isTourActive.asStateFlow()
+
+    /** Tracks whether the user explicitly paused playback (as opposed to script completion or overload pause). */
+    private var userPaused = false
+
     private val _isDetailed = MutableStateFlow(true)
     val isDetailed: StateFlow<Boolean> = _isDetailed.asStateFlow()
 
@@ -139,8 +146,9 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
     }
 
     fun checkEndOfTour() {
-        if (_currentLocation.value == "tosun_terzioglu_garden" && _completedPois.value.containsAll(requiredPois)) {
+        if (_completedPois.value.containsAll(requiredPois) && !_isEndOfTourReached.value) {
             _isEndOfTourReached.value = true
+            _isTourActive.value = false
             _tourFinishedEvent.tryEmit(Unit)
         }
     }
@@ -159,6 +167,8 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
         delayJob?.cancel()
         auditoryModality.stop()
         guideFinished = false
+        _isTourActive.value = false
+        userPaused = false
         _completedPois.value = emptySet()
         _isEndOfTourReached.value = false
         _currentArea.value = "None"
@@ -179,9 +189,18 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
 
     fun debugCompleteAllPois() {
         _completedPois.value = requiredPois.toSet()
-        if (_currentLocation.value == "tosun_terzioglu_garden") {
-            _isEndOfTourReached.value = true
-            _tourFinishedEvent.tryEmit(Unit)
+        checkEndOfTour()
+    }
+
+    /** Participant-safe status string shown in the persistent foreground notification (no load/debug info). */
+    fun notificationStatusText(): String {
+        val locLabel = _currentLocation.value.replace('_', ' ')
+            .split(" ")
+            .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+        return when {
+            _isPlaying.value -> "Playing: $locLabel"
+            _isTourActive.value && !userPaused -> "Tour active — running in background"
+            else -> "Paused — $locLabel"
         }
     }
 
@@ -238,36 +257,49 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
 
     val pois: List<POI> by lazy { PoiRepository.loadPois(context) }
 
+    private fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val earthRadiusMeters = 6_371_000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = kotlin.math.sin(dLat / 2.0).let { it * it } +
+            kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) *
+            kotlin.math.sin(dLon / 2.0).let { it * it }
+        return 2.0 * earthRadiusMeters * kotlin.math.asin(kotlin.math.sqrt(a.coerceIn(0.0, 1.0)))
+    }
+
     fun checkLocation(lat: Double, lon: Double) {
         var foundPoi: String? = null
-        val results = FloatArray(1)
         for (poi in pois) {
-            android.location.Location.distanceBetween(lat, lon, poi.lat, poi.lon, results)
-            val distMeters = results[0]
+            val distMeters = distanceMeters(lat, lon, poi.lat, poi.lon)
             val effectiveRadius = if (_currentArea.value == poi.name) poi.radiusMeters + 5.0 else poi.radiusMeters
             if (distMeters <= effectiveRadius) {
                 foundPoi = poi.name
-
-                // If we are currently in "guide" mode and enter a POI, we MUST switch to the POI.
-                // Or if we change from one POI to another.
-                if (_currentLocation.value == "guide" || _currentLocation.value != poi.name) {
-                    val wasPlaying = _isPlaying.value
-                    selectLocation(poi.name)
-                    if (wasPlaying) {
-                        _isPlaying.value = true
-                        if (isAudioMode) {
-                            // POI arrival earcon just before the first line of the POI script (§7.2)
-                            auditoryModality.playPoiArrival()
-                            playCurrentIndexWithDelay(extraLeadInMs = auditoryModality.config.poiArrivalLeadInMs)
-                        } else {
-                            playCurrentIndexWithDelay()
-                        }
-                    }
-                }
                 break
             }
         }
         _currentArea.value = foundPoi ?: "None"
+
+        if (foundPoi == null) return
+
+        // Each POI script plays at most once start-to-end per tour: never re-select or restart a completed POI.
+        if (foundPoi in _completedPois.value) return
+
+        // Select an uncompleted POI whenever it is not already the active script location.
+        if (_currentLocation.value == "guide" || _currentLocation.value != foundPoi) {
+            val shouldAutoPlay = _isPlaying.value || (_isTourActive.value && !userPaused)
+            selectLocation(foundPoi)
+            if (shouldAutoPlay) {
+                _isPlaying.value = true
+                _isTourActive.value = true
+                if (isAudioMode) {
+                    // POI arrival earcon just before the first line of the POI script (§7.2)
+                    auditoryModality.playPoiArrival()
+                    playCurrentIndexWithDelay(extraLeadInMs = auditoryModality.config.poiArrivalLeadInMs)
+                } else {
+                    playCurrentIndexWithDelay()
+                }
+            }
+        }
     }
 
     init {
@@ -336,8 +368,10 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
         _history.value = listOf(HistoryItem(text = "Selected ${location.replace('_', ' ')}. Press Play to start.", isUtterance = false))
         if (location == "guide") {
             _completedPois.value = emptySet()
+            _isEndOfTourReached.value = false
+        } else if (!_completedPois.value.containsAll(requiredPois)) {
+            _isEndOfTourReached.value = false
         }
-        _isEndOfTourReached.value = false
     }
 
     /**
@@ -437,7 +471,11 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
     }
 
     fun startTour() {
+        // Each POI script plays at most once per tour: do not restart a completed POI.
+        if (_currentLocation.value in _completedPois.value) return
         if (!_isPlaying.value) {
+            _isTourActive.value = true
+            userPaused = false
             _isPlaying.value = true
             if (currentIndex < maxIndex) {
                 playCurrentIndexWithDelay()
@@ -452,6 +490,8 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
         delayJob?.cancel()
         auditoryModality.stop()
         _isPlaying.value = false
+        _isTourActive.value = false
+        userPaused = false
         guideFinished = true
 
         val updatedHistory = _history.value.toMutableList()
@@ -622,11 +662,15 @@ class TourManager(private val context: Context, private val ttsManager: TTSManag
 
             if (_isPlaying.value) {
                 _isPlaying.value = false
+                userPaused = true
                 delayJob?.cancel()
                 delayJob = null
                 auditoryModality.stop()
                 currentUtteranceId = null
             } else {
+                if (_currentLocation.value in _completedPois.value) return
+                _isTourActive.value = true
+                userPaused = false
                 _isPlaying.value = true
                 if (currentIndex < maxIndex) {
                     playCurrentIndexWithDelay()

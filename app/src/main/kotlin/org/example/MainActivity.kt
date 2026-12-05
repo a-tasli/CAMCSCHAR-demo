@@ -94,6 +94,14 @@ class MainActivity : ComponentActivity() {
         TourControlBridge.next = { tourManager.nextIndex() }
         TourControlBridge.previous = { tourManager.prevIndex() }
         TourControlBridge.isPlaying = { tourManager.isPlaying.value }
+        TourControlBridge.isKeepAlive = { shouldKeepSessionAlive() }
+        TourControlBridge.statusText = {
+            if (analyzer.calibrationState.value.phase == CalibrationPhase.CALIBRATING) {
+                "Calibration in progress"
+            } else {
+                tourManager.notificationStatusText()
+            }
+        }
 
         checkAndRequestPermissions()
 
@@ -249,9 +257,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** True while calibration or a tour session is active and sensors/service must survive screen-off. */
+    fun shouldKeepSessionAlive(): Boolean =
+        analyzer.calibrationState.value.phase == CalibrationPhase.CALIBRATING ||
+            tourManager.isTourActive.value ||
+            tourManager.isPlaying.value
+
     override fun onPause() {
         super.onPause()
-        if (!tourManager.isPlaying.value) {
+        if (!shouldKeepSessionAlive()) {
             try {
                 sensorManager.stop()
                 voiceManager.stop()
@@ -265,7 +279,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!tourManager.isPlaying.value) {
+        if (!shouldKeepSessionAlive()) {
             try {
                 sensorManager.stop()
                 voiceManager.stop()
@@ -333,15 +347,23 @@ fun MainAppScreen(
     val effectiveLat = if (isManualGpsMode) manualLat else location?.latitude
     val effectiveLon = if (isManualGpsMode) manualLon else location?.longitude
 
-    LaunchedEffect(effectiveLat, effectiveLon) {
-        if (effectiveLat != null && effectiveLon != null) {
+    val isPlaying by tourManager.isPlaying.collectAsState()
+    val isTourActive by tourManager.isTourActive.collectAsState()
+    val rrIntervals by bleManager.rrIntervals.collectAsState()
+    val calibrationState by analyzer.calibrationState.collectAsState()
+
+    LaunchedEffect(effectiveLat, effectiveLon, calibrationState.isReadyForTour, showSurvey) {
+        if (effectiveLat != null && effectiveLon != null && calibrationState.isReadyForTour && !showSurvey) {
             tourManager.checkLocation(effectiveLat, effectiveLon)
         }
     }
 
-    val isPlaying by tourManager.isPlaying.collectAsState()
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
+    // Keep the foreground service + persistent notification alive across the entire active session
+    // (calibration, active playback, inter-POI transit, and overload pauses) so sensors and GPS
+    // never stop when the screen turns off or the app goes into the background.
+    val keepServiceAlive = (calibrationState.phase == CalibrationPhase.CALIBRATING) || isTourActive || isPlaying
+    LaunchedEffect(keepServiceAlive) {
+        if (keepServiceAlive) {
             val hasLocation = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.ACCESS_FINE_LOCATION
@@ -357,10 +379,6 @@ fun MainAppScreen(
                     e.printStackTrace()
                 }
             }
-            if (!dataManager.isRecording) {
-                analyzer.resetLoadController()
-            }
-            dataManager.startRecording()
         } else {
             try {
                 TourService.stopService(context)
@@ -370,8 +388,12 @@ fun MainAppScreen(
         }
     }
 
-    val rrIntervals by bleManager.rrIntervals.collectAsState()
-    val calibrationState by analyzer.calibrationState.collectAsState()
+    LaunchedEffect(isPlaying, isTourActive) {
+        if ((isPlaying || isTourActive) && !dataManager.isRecording) {
+            analyzer.resetLoadController()
+            dataManager.startRecording()
+        }
+    }
     val bleHeartRate by bleManager.heartRate.collectAsState()
     val bleConnectionState by bleManager.connectionState.collectAsState()
     val isSpeakingNow by voiceManager.isSpeaking.collectAsState()
@@ -394,6 +416,12 @@ fun MainAppScreen(
                 val speechDuty10s = voiceManager.speechDutyCycle10s.value
                 val curLat = if (tourManager.isManualGpsMode.value) tourManager.manualLocationLat.value else locationSensorManager.location.value?.latitude
                 val curLon = if (tourManager.isManualGpsMode.value) tourManager.manualLocationLon.value else locationSensorManager.location.value?.longitude
+
+                // Re-verify POI geofence membership at 1 Hz once calibrated so standing inside
+                // a POI after a brief GPS flicker or post-calibration transition always selects it.
+                if (curLat != null && curLon != null && analyzer.calibrationState.value.isReadyForTour && !showSurvey) {
+                    tourManager.checkLocation(curLat, curLon)
+                }
 
                 ambientScanManager.updateAcousticContext(
                     noiseDbfs = voiceManager.ambientNoiseDbfs.value,

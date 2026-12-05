@@ -65,11 +65,15 @@ object TourControlBridge {
     @Volatile var next: (() -> Unit)? = null
     @Volatile var previous: (() -> Unit)? = null
     @Volatile var isPlaying: () -> Boolean = { false }
+    @Volatile var isKeepAlive: () -> Boolean = { false }
+    @Volatile var statusText: () -> String = { "Tour active — sensors running" }
 
     fun reset() {
         playPause = null
         next = null
         previous = null
         isPlaying = { false }
+        isKeepAlive = { false }
+        statusText = { "Tour active — sensors running" }
     }
 }

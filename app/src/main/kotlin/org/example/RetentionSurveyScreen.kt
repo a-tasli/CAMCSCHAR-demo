@@ -261,7 +261,6 @@ fun RetentionSurveyScreen(
                     val groupedQuestions = SurveyDefinitions.retentionQuestions.groupBy { it.poi }
 
                     groupedQuestions.forEach { (poiName, questions) ->
-                        val phaseTitle = questions.firstOrNull()?.phase ?: ""
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             color = Color(0xFFC8E6C9),
@@ -269,7 +268,7 @@ fun RetentionSurveyScreen(
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Text(
-                                    text = "$poiName ($phaseTitle)",
+                                    text = poiName,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
                                     color = Color(0xFF1B5E20)

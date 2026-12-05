@@ -175,4 +175,46 @@ class ManualCognitiveLoadTest {
         assertEquals(androidx.compose.ui.graphics.Color(0xFFF44336), getLevelColor("High"))
         assertEquals(androidx.compose.ui.graphics.Color(0xFF9C27B0), getLevelColor("Overload"))
     }
+
+    @Test
+    fun testEachPoiPlaysOnceAndTourEndsAfterAllThreeComplete() {
+        val context = MockContext()
+        val ttsManager = TTSManager(context)
+        val tourManager = TourManager(context, ttsManager)
+
+        // Amphitheatre coordinates (fallback POI #1 in PoiRepository)
+        val amphLat = 40.89320979780269
+        val amphLon = 29.379169091952324
+        val outsideLat = 40.9000
+        val outsideLon = 29.3900
+
+        // 1. Entering Amphitheatre selects it; brief GPS flicker outside and back inside keeps it selected
+        tourManager.checkLocation(amphLat, amphLon)
+        assertEquals("amphitheatre", tourManager.currentLocation.value)
+        assertEquals("amphitheatre", tourManager.currentArea.value)
+
+        tourManager.checkLocation(outsideLat, outsideLon)
+        assertEquals("None", tourManager.currentArea.value)
+        tourManager.checkLocation(amphLat, amphLon)
+        assertEquals("amphitheatre", tourManager.currentLocation.value)
+        assertEquals("amphitheatre", tourManager.currentArea.value)
+
+        // 2. Mark Amphitheatre completed -> GPS flicker outside and back inside must NOT re-select or restart it
+        tourManager.recordPoiCompleted("amphitheatre")
+        val historyBeforeReentry = tourManager.history.value
+        tourManager.checkLocation(outsideLat, outsideLon)
+        tourManager.checkLocation(amphLat, amphLon)
+        assertEquals(historyBeforeReentry, tourManager.history.value, "Completed POI must not re-select on geofence re-entry")
+
+        // Pressing Play on an already-completed POI must NOT replay it
+        tourManager.startTour()
+        assertFalse(tourManager.isPlaying.value, "Completed POI must not replay when Start is pressed")
+
+        // 3. Completing remaining POIs ends the tour regardless of current location
+        tourManager.recordPoiCompleted("tosun_terzioglu_garden")
+        assertFalse(tourManager.isEndOfTourReached.value)
+        tourManager.recordPoiCompleted("lake_memorial")
+        assertTrue(tourManager.isEndOfTourReached.value, "Tour must end once all 3 required POIs are completed")
+        assertFalse(tourManager.isTourActive.value, "Tour active flag must clear on tour completion")
+    }
 }

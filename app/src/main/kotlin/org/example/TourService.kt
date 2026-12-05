@@ -31,7 +31,8 @@ import androidx.core.content.ContextCompat
 class TourService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "TourServiceChannel"
+        // Bumped channel ID so existing installs pick up IMPORTANCE_DEFAULT (silent, visible on lock screen)
+        const val CHANNEL_ID = "TourServiceChannel_v2"
         const val NOTIFICATION_ID = 1
         const val ACTION_PLAY_PAUSE = "org.example.action.PLAY_PAUSE"
         const val ACTION_NEXT = "org.example.action.NEXT"
@@ -122,8 +123,9 @@ class TourService : Service() {
             refreshMediaState()
         }
 
-        // Hold the wake lock only while audio is actually playing.
-        setWakeLock(TourControlBridge.isPlaying())
+        // Hold the wake lock for the entire active session (calibration, playback, transit, overload pause)
+        // so GPS geofencing, BLE HR, Silero VAD, and 1 Hz telemetry stay alive with the screen off.
+        setWakeLock(TourControlBridge.isKeepAlive() || TourControlBridge.isPlaying())
         return START_NOT_STICKY
     }
 
@@ -171,7 +173,7 @@ class TourService : Service() {
                 .build()
         )
 
-        setWakeLock(playing)
+        setWakeLock(TourControlBridge.isKeepAlive() || playing)
 
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, createNotification(playing))
@@ -217,14 +219,20 @@ class TourService : Service() {
         )
 
         val playPauseIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val status = TourControlBridge.statusText()
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Campus Audio Tour")
-            .setContentText(if (isPlaying) "Playing — adapting narration to your cognitive load" else "Paused")
+            .setContentText(status)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(status))
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(
                 android.R.drawable.ic_media_previous,
                 "Previous",
@@ -248,8 +256,14 @@ class TourService : Service() {
             val serviceChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Tour Service Channel",
-                NotificationManager.IMPORTANCE_LOW
-            )
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Persistent status notification while calibration or the campus audio tour is active."
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(serviceChannel)
         }

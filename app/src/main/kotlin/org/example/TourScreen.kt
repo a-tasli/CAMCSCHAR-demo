@@ -290,12 +290,35 @@ fun TourScreen(
                                     }
 
                                     item {
-                                        Text(
-                                            text = item.text,
-                                            fontSize = 18.sp,
-                                            fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
-                                            color = textColor
-                                        )
+                                        if (item.isUtterance && item.utteranceIndex != null) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Text(
+                                                    text = "${item.utteranceIndex}",
+                                                    fontSize = 11.sp,
+                                                    color = Color.Gray,
+                                                    modifier = Modifier
+                                                        .widthIn(min = 24.dp)
+                                                        .padding(top = 5.dp, end = 6.dp)
+                                                )
+                                                Text(
+                                                    text = item.text,
+                                                    fontSize = 18.sp,
+                                                    fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
+                                                    color = textColor,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = item.text,
+                                                fontSize = 18.sp,
+                                                fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
+                                                color = textColor
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.height(16.dp))
                                     }
                                 }
