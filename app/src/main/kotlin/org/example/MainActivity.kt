@@ -357,6 +357,9 @@ fun MainAppScreen(
                     e.printStackTrace()
                 }
             }
+            if (!dataManager.isRecording) {
+                analyzer.resetLoadController()
+            }
             dataManager.startRecording()
         } else {
             try {
@@ -434,6 +437,7 @@ fun MainAppScreen(
                     ambientContext = ambientSnapshot,
                     hrrFraction = computedFeatures?.hrrFraction ?: 0.0,
                     stepTimeMs = computedFeatures?.stepTime ?: 0.0,
+                    strideTimeMs = computedFeatures?.strideTime ?: 0.0,
                     cadenceSpm = computedFeatures?.cadence ?: 0.0,
                     isWalking = computedFeatures?.isWalking ?: false,
                     stepCvPct = computedFeatures?.stepCvPercent ?: 0.0,
@@ -443,6 +447,9 @@ fun MainAppScreen(
                     cusumScore = computedFeatures?.cusumScore ?: 0.0,
                     baselineCalibrated = computedFeatures?.baselineCalibrated ?: false,
                     baselineStepCvPct = computedFeatures?.baselineStepCvPct ?: 1.5,
+                    baselineSigmaStepCvPct = computedFeatures?.baselineSigmaStepCvPct ?: 0.5,
+                    restingHrBpm = computedFeatures?.restingHrBpm ?: analyzer.currentRestingHr,
+                    activeScriptPoi = tourManager.currentLocation.value,
                     pilotRunTag = pilotRunTag
                 )
             } catch (e: Exception) {
@@ -504,7 +511,7 @@ fun MainAppScreen(
                             bleState = bleConnectionState,
                             restingHrBpm = analyzer.currentRestingHr,
                             isSpeaking = isSpeakingNow,
-                            onStartCalibration = { analyzer.startCalibration() },
+                            onStartCalibration = { analyzer.startCalibration(bleHeartRate) },
                             onResetCalibration = { analyzer.resetCalibration() }
                         )
                     } else {

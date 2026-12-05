@@ -75,13 +75,31 @@ class PilotCalibrationTests(unittest.TestCase):
     def test_continuous_talking_alone_stays_medium_never_overload(self):
         cfg = StatisticalLoadConfig()
         calm_chat = [make_tick("amphitheatre", 78, 0.10, 1.5) for _ in range(60)]
-        # 120 seconds of 100% non-stop talking while walking completely steadily at low HRR
-        calm_chat += [make_tick("lake_memorial", 82, 0.15, 1.5, is_speaking=True, duty=1.0) for _ in range(120)]
+        # 120 seconds of ITU-T P.59 conversational speech (~28% raw duty) while walking steadily at low HRR
+        calm_chat += [make_tick("lake_memorial", 82, 0.15, 1.5, is_speaking=True, duty=0.28) for _ in range(120)]
         rep = replay_session(calm_chat, cfg)
         lake = summarize_segment([r for r in rep if r["poi"] == "lake_memorial"])
         self.assertEqual(lake["pct_overload"], 0.0)
         self.assertEqual(lake["pct_high_plus"], 0.0)
         self.assertGreater(lake["pct_med_plus"], 70.0)
+
+    def test_logged_sigma_and_resting_hr_are_respected_in_replay(self):
+        cfg = StatisticalLoadConfig()
+        rows = [
+            {
+                **make_tick("tosun_terzioglu_garden", 150, 0.20, 4.5, is_speaking=True, duty=0.25),
+                "baseline_calibrated": True,
+                "baseline_step_cv_pct": 1.5,
+                "baseline_sigma_step_cv_pct": 1.0,
+                "resting_hr_bpm": 70.0,
+            }
+            for _ in range(25)
+        ]
+        rep = replay_session(rows, cfg)
+        # With resting_hr_bpm=70 and HR=150 (maxHr=190.5), HRR = 80/120.5 = 66.4% (>60% -> full +1.50 reserve)
+        self.assertGreater(rep[-1]["replay_reserve"], 1.4)
+        self.assertAlmostEqual(rep[-1]["replay_z_gait"], 3.0, places=3)
+        self.assertIn(rep[-1]["replay_level"], ("High", "Overload"))
 
     def test_load_unified_experiment_json(self):
         with tempfile.TemporaryDirectory() as tmp:

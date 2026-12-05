@@ -50,20 +50,22 @@ data class StatisticalLoadConfig(
     val stepOutlierLowRatio: Double = 0.65,
     val stepOutlierHighRatio: Double = 1.45,
 
-    // Voice duty-cycle z-score parameters (10 s Silero VAD rolling window)
-    val voiceDutyDeadzone: Double = 0.10,
-    val voiceDutyScale: Double = 0.25,
+    // Voice duty-cycle z-score parameters (10 s Silero VAD rolling window, raw no-hangover frames).
+    // Grounded in ITU-T Recommendation P.59 / Brady (1968): natural two-way conversational speech
+    // measured without hangover has a ~27.6% long-term speech activity factor (0.05 + 2.5 * 0.09 = 27.5%).
+    val voiceDutyDeadzone: Double = 0.05,
+    val voiceDutyScale: Double = 0.09,
 
     // Single-channel Winsorization ceilings:
-    // Neither gait alone (<=3.0) nor speech alone (<=2.5) can reach High (4.0) or Overload (5.5).
+    // Neither gait alone (<=3.0) nor speech alone (<=2.5) reaches High (4.0) or Overload (5.5) on its own.
     val zGaitMax: Double = 3.0,
     val zVoiceMax: Double = 2.5,
 
-    // ACSM Moderate (40%) -> Vigorous (60%) %HRR capacity-reserve hinge
+    // ACSM Moderate (40%) -> Vigorous (60%) %HRR capacity-reserve hinge (Lambourne & Tomporowski, 2010)
     val hrrDeadzone: Double = 0.40,
     val hrrFullScale: Double = 0.60,
-    // Structurally capped below threshMedium (2.0) and half of threshHigh (4.0)
-    // so aerobic exertion alone never forces Medium/High/Overload.
+    // Capped below threshMedium (2.0) so aerobic exertion with completely calm gait and silence
+    // stays below Medium, while vigorous stairs combined with gait disruption or vocal load escalate cleanly.
     val maxStrainReserveBonus: Double = 1.50,
 
     // Stationary EWMA smoothing time constant over (zGait + zVoice)

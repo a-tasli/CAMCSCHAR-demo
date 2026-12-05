@@ -62,9 +62,10 @@ class ExperimentDataManager(private val context: Context) {
         presentationMode: String,
         // v3 IRB-safe ambient covariates (aggregate scalars only, zero PII)
         ambientContext: AmbientContextSnapshot? = null,
-        // Statistical baseline-normalized + CUSUM telemetry (design-choices.md)
+        // Statistical baseline-normalized + EWMA telemetry (design-choices.md)
         hrrFraction: Double = 0.0,
         stepTimeMs: Double = 0.0,
+        strideTimeMs: Double = 0.0,
         cadenceSpm: Double = 0.0,
         isWalking: Boolean = false,
         stepCvPct: Double = 0.0,
@@ -74,15 +75,19 @@ class ExperimentDataManager(private val context: Context) {
         cusumScore: Double = 0.0,
         baselineCalibrated: Boolean = false,
         baselineStepCvPct: Double = 1.5,
+        baselineSigmaStepCvPct: Double = 0.5,
+        restingHrBpm: Double = 70.0,
+        activeScriptPoi: String = "guide",
         pilotRunTag: String = "study"
     ) = withContext(Dispatchers.IO) {
         if (!isRecording) return@withContext
 
         val currentTime = System.currentTimeMillis()
 
-        // Hash the state parameters to detect structural/mode changes
+        // Hash discrete state parameters to detect structural/mode changes (excluding continuous
+        // combinedLoadIndex so periodic 1 Hz sampling does not rewrite the full JSON on every tick).
         val stateHash = Objects.hash(
-            poi, loadLevel, combinedLoadIndex, isAutoMode, isDetailed, isLargeImageMode,
+            poi, activeScriptPoi, loadLevel, isAutoMode, isDetailed, isLargeImageMode,
             isSpeaking, scriptLine, ttsSpeed, interLineDelayMs, isCheckpointActive, presentationMode,
             baselineCalibrated, pilotRunTag,
             ambientContext?.isAmbientSensingEnabled, ambientContext?.envBusynessTier,
@@ -99,7 +104,9 @@ class ExperimentDataManager(private val context: Context) {
                 put("hrv_rmssd", hrv)
                 put("step_variance", stepVariance)
                 putFiniteDouble("hrr_fraction", hrrFraction)
+                putFiniteDouble("resting_hr_bpm", restingHrBpm)
                 putFiniteDouble("step_time_ms", stepTimeMs)
+                putFiniteDouble("stride_time_ms", strideTimeMs)
                 putFiniteDouble("cadence_spm", cadenceSpm)
                 put("is_walking", isWalking)
                 putFiniteDouble("step_cv_pct", stepCvPct)
@@ -109,11 +116,13 @@ class ExperimentDataManager(private val context: Context) {
                 putFiniteDouble("cusum_score", cusumScore)
                 put("baseline_calibrated", baselineCalibrated)
                 putFiniteDouble("baseline_step_cv_pct", baselineStepCvPct)
+                putFiniteDouble("baseline_sigma_step_cv_pct", baselineSigmaStepCvPct)
                 put("pilot_run_tag", pilotRunTag)
                 put("is_speaking", isSpeaking)
                 put("lat", lat ?: JSONObject.NULL)
                 put("lon", lon ?: JSONObject.NULL)
                 put("poi", poi)
+                put("active_script_poi", activeScriptPoi)
                 put("load_level", loadLevel)
                 put("combined_load_index", combinedLoadIndex ?: JSONObject.NULL)
                 put("physical_strain_score", physicalStrain)

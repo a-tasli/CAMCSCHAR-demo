@@ -30,7 +30,7 @@ class GaitAnalyzerTest {
         val startNanos = System.nanoTime()
         val stepIntervalMs = 500L
 
-        for (i in 0 until 5) {
+        for (i in 0 until 6) {
             val currentNanos = startNanos + (i * stepIntervalMs * 1_000_000L)
             analyzer.addStep(currentNanos)
         }
@@ -39,35 +39,84 @@ class GaitAnalyzerTest {
 
         assertNotNull(features, "Analysis should return features")
         assertTrue(features.stepTime in 499.0..501.0, "Step time should be ~500ms, got ${features.stepTime}")
+        assertTrue(features.strideTime in 998.0..1002.0, "Stride time should be ~1000ms, got ${features.strideTime}")
         assertEquals("Low", features.loadLevel, "Calm regular walking at resting HR should remain Low")
+    }
+
+    @Test
+    fun testStrideTimeCancelsUnilateralLeftRightAsymmetry() {
+        val analyzer = GaitAnalyzer()
+        analyzer.bypassCalibrationWithNorms(seatedHrBpm = 70)
+        var t = 50_000_000_000L
+
+        // Alternating 460ms / 540ms steps = 8% step-time asymmetry (typical unilateral handheld/pocket bias),
+        // but same-foot stride time t[i] - t[i-2] is a rock-steady 1000ms (0% stride-time CV).
+        repeat(10) {
+            t = feedStepsAtInterval(analyzer, t, 2, listOf(460L, 540L))
+            analyzer.analyze(currentHr = 75, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
+        }
+        val feat = analyzer.analyze(currentHr = 75, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)!!
+        assertTrue(feat.strideTime in 999.0..1001.0, "Expected 1000ms stride time, got ${feat.strideTime}")
+        assertEquals(0.0, feat.stepCvPercent, 1e-6, "Periodic L/R asymmetry must cancel to 0% stride CV")
+        assertEquals(0.0, feat.gaitZScore, 1e-6)
+        assertEquals("Low", feat.loadLevel)
+    }
+
+    @Test
+    fun testRestingHrLocksOnBeginCalibrationWithoutDriftAndResetsForNextParticipant() {
+        val analyzer = GaitAnalyzer(restingHrSeed = 70.0)
+        var t = 10_000_000_000L
+
+        // Participant 1 seated baseline stabilizes at 82 bpm -> press Begin Calibration
+        analyzer.startCalibration(seatedHrBpm = 82)
+        assertEquals(82.0, analyzer.currentRestingHr, 1e-6)
+
+        // Walk for 120 seconds at elevated HR (145 bpm), including a bogus PPG drop (18 bpm)
+        repeat(120) { tick ->
+            t = feedStepsAtInterval(analyzer, t, 2, listOf(500L))
+            val hr = if (tick == 40) 18 else 145
+            analyzer.analyze(currentHr = hr, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
+        }
+        assertEquals(82.0, analyzer.currentRestingHr, 1e-6, "Locked restingHr must never drift during walking or PPG glitches")
+
+        // Reset load controller on tour start must preserve locked restingHr and locked gait baseline
+        analyzer.resetLoadController()
+        assertEquals(82.0, analyzer.currentRestingHr, 1e-6)
+        assertEquals(CalibrationPhase.LOCKED, analyzer.calibrationState.value.phase)
+
+        // Next participant wears sensor, sits calmly at 64 bpm, and presses Begin Calibration
+        analyzer.startCalibration(seatedHrBpm = 64)
+        assertEquals(64.0, analyzer.currentRestingHr, 1e-6, "Next participant must lock their own seated restingHr")
     }
 
     @Test
     fun testSustainedVoiceDutyEscalatesToMediumWithoutWindingUpToOverload() {
         val analyzer = GaitAnalyzer()
-        analyzer.bypassCalibrationWithNorms()
+        analyzer.bypassCalibrationWithNorms(seatedHrBpm = 70)
         var t = 1_000_000_000_000L
 
         // Feed steady 500ms steps so gait departure is 0
         t = feedStepsAtInterval(analyzer, t, 6, listOf(500L))
 
-        // Single brief vocal transient (5% duty in 10s window) while walking must NOT spike tier
+        // Brief vocal transient (4% duty < 5% deadzone) while walking must NOT spike tier
         t = feedStepsAtInterval(analyzer, t, 2, listOf(500L))
-        val transientOut = analyzer.analyze(currentHr = 70, isSpeaking = true, speechDutyCycle = 0.05f, nowNanos = t)
+        val transientOut = analyzer.analyze(currentHr = 70, isSpeaking = true, speechDutyCycle = 0.04f, nowNanos = t)
         assertNotNull(transientOut)
         assertEquals(0.0, transientOut.voiceZScore, 1e-6)
-        assertEquals("Low", transientOut.loadLevel, "Brief <10% speech transient should stay Low")
+        assertEquals("Low", transientOut.loadLevel, "Brief <5% speech transient should stay Low")
 
-        // Sustained 100% continuous speech for 60s on steady calm steps must settle at Medium, NEVER High/Overload
+        // Sustained ITU-T P.59 conversational speech (~28% raw duty without hangover) saturates zVoice=2.5
+        // and settles cleanly at Medium without spiraling into High or Overload.
         var lastRes = requireNotNull(transientOut)
         repeat(60) {
             t = feedStepsAtInterval(analyzer, t, 2, listOf(500L))
-            lastRes = analyzer.analyze(currentHr = 70, isSpeaking = true, speechDutyCycle = 1.0f, nowNanos = t)!!
+            lastRes = analyzer.analyze(currentHr = 70, isSpeaking = true, speechDutyCycle = 0.28f, nowNanos = t)!!
             assertTrue(
                 lastRes.loadLevel in listOf("Low", "Medium"),
                 "Continuous speech alone must never spiral into ${lastRes.loadLevel}"
             )
         }
+        assertEquals(2.5, lastRes.voiceZScore, 1e-6, "ITU-T P.59 ~28% conversational duty should saturate zVoice at 2.5")
         assertEquals("Medium", lastRes.loadLevel, "Sustained speech should converge smoothly to Medium")
     }
 
@@ -77,16 +126,16 @@ class GaitAnalyzerTest {
         analyzer.bypassCalibrationWithNorms()
         var t = 200_000_000_000L
 
-        // 1. Steady walking (~500ms +/- 8ms) -> gaitLoadIndex stays calm (~0..25)
+        // 1. Steady walking (~1000ms strides +/- 16ms -> ~1.6% stride CV)
         repeat(10) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(492L, 508L))
+            t = feedStepsAtInterval(analyzer, t, 4, listOf(492L, 492L, 508L, 508L))
             analyzer.analyze(currentHr = null, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
         }
         val walkFeat = analyzer.analyze(currentHr = null, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)!!
         assertTrue(walkFeat.isWalking)
         assertTrue((walkFeat.gaitLoadIndex ?: 0.0) <= 30.0, "Steady gait index should be ~0..25, got ${walkFeat.gaitLoadIndex}")
 
-        // 2. Come to a sudden stop with slow deceleration tail steps (980ms, 1120ms)
+        // 2. Come to a sudden stop with slow deceleration tail steps (980ms, 1120ms -> 2100ms stride outlier)
         t += 980_000_000L
         analyzer.addStep(t)
         t += 1_120_000_000L
@@ -115,23 +164,23 @@ class GaitAnalyzerTest {
         assertEquals(CalibrationPhase.IDLE, cal.phase)
         assertFalse(cal.isReadyForTour, "TourScreen must stay gated before manual calibration")
 
-        analyzer.startCalibration()
+        analyzer.startCalibration(seatedHrBpm = 70)
         assertEquals(CalibrationPhase.CALIBRATING, analyzer.calibrationState.value.phase)
 
         var t = 10_000_000_000L
-        // Seed initial steps (~1.6% CV: alternating 492ms / 508ms steps)
-        t = feedStepsAtInterval(analyzer, t, 5, listOf(492L, 508L))
+        // Seed initial steps with ~1.5% stride-time CV (alternating 984ms / 1016ms strides)
+        t = feedStepsAtInterval(analyzer, t, 8, listOf(492L, 492L, 508L, 508L))
 
         // Speech ticks must not count toward calm walking calibration
         t += 500_000_000L
         analyzer.addStep(t)
-        analyzer.analyze(70, isSpeaking = true, speechDutyCycle = 0.4f, nowNanos = t)
+        analyzer.analyze(70, isSpeaking = true, speechDutyCycle = 0.25f, nowNanos = t)
         assertEquals(0, analyzer.calibrationState.value.collectedTicks, "Speaking ticks must be ignored during calibration")
 
         // Collect 60 valid calm walking ticks, with 2 transient outlier ticks injected mid-walk
         for (tick in 0 until 60) {
-            val pair = if (tick in 20..21) listOf(430L, 580L) else listOf(492L, 508L)
-            t = feedStepsAtInterval(analyzer, t, 2, pair)
+            val steps = if (tick in 20..21) listOf(420L, 420L, 580L, 580L) else listOf(492L, 492L, 508L, 508L)
+            t = feedStepsAtInterval(analyzer, t, 2, steps.subList((tick * 2) % 4, (tick * 2) % 4 + 2))
             val feat = analyzer.analyze(70, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
             assertNotNull(feat)
         }
@@ -139,7 +188,7 @@ class GaitAnalyzerTest {
         cal = analyzer.calibrationState.value
         assertEquals(CalibrationPhase.LOCKED, cal.phase)
         assertTrue(cal.isReadyForTour, "TourScreen should unlock once 60 ticks finish")
-        assertTrue(cal.stepCvPct in 1.2..2.2, "Median CV should resist transient outliers, got ${cal.stepCvPct}")
+        assertTrue(cal.stepCvPct in 1.0..2.2, "Median stride CV should resist transient outliers, got ${cal.stepCvPct}")
         assertTrue(cal.sigmaStepCvPct >= analyzer.config.sigmaStepCvFloor, "Variance floor must hold")
 
         analyzer.resetSession()
@@ -149,32 +198,34 @@ class GaitAnalyzerTest {
     }
 
     @Test
-    fun testAcsmStrainHingeStairsAloneCannotTriggerMediumOrHigh() {
+    fun testAcsmStrainHingeAndCombinedPhysicalCognitiveEscalation() {
         val analyzer = GaitAnalyzer(restingHrSeed = 65.0, participantAge = 25)
-        analyzer.bypassCalibrationWithNorms()
+        analyzer.bypassCalibrationWithNorms(seatedHrBpm = 65)
         var t = 100_000_000_000L
 
         // Feed vigorous HR (~155 bpm -> HRR ~ (155-65)/(190.5-65) ~ 72% HRR >= 60% Vigorous)
-        // for 40 ticks while walking with completely calm gait (CV ~ 1.5%) and zero speech.
+        // for 40 ticks while walking with completely calm stride (CV ~ 1.5%) and zero speech.
         var lastFeat: GaitFeatures? = null
-        repeat(40) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(493L, 507L))
+        repeat(40) { tick ->
+            val pair = if (tick % 2 == 0) listOf(493L, 493L) else listOf(507L, 507L)
+            t = feedStepsAtInterval(analyzer, t, 2, pair)
             lastFeat = analyzer.analyze(currentHr = 155, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
         }
 
         val resolvedFeat = requireNotNull(lastFeat)
-        assertEquals(0.0, resolvedFeat.cusumScore, 1e-6, "Physical exertion alone must NOT accumulate cognitive CUSUM")
+        assertEquals(0.0, resolvedFeat.cusumScore, 1e-6, "Aerobic exertion with calm stride must not accumulate cognitive EWMA")
         assertTrue(
             resolvedFeat.strainReserveBonus <= analyzer.config.maxStrainReserveBonus + 1e-6,
             "Reserve boost must respect structural cap"
         )
-        assertEquals("Low", resolvedFeat.loadLevel, "Vigorous stairs alone without gait/vocal load must stay Low")
+        assertEquals("Low", resolvedFeat.loadLevel, "Vigorous HR alone without gait/vocal departure stays Low (<2.0)")
 
-        // Now add moderate cognitive-motor gait jitter (~4% CV) + speaking on top of vigorous HR
+        // Now add genuine stride-to-stride disruption (~4% stride CV) + speaking on top of vigorous HR
         var escalated = "Low"
-        repeat(15) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(480L, 520L)) // ~4% CV -> Winsorized max
-            val f = analyzer.analyze(currentHr = 155, isSpeaking = true, speechDutyCycle = 0.30f, nowNanos = t)!!
+        repeat(15) { tick ->
+            val pair = if (tick % 2 == 0) listOf(480L, 480L) else listOf(520L, 520L)
+            t = feedStepsAtInterval(analyzer, t, 2, pair)
+            val f = analyzer.analyze(currentHr = 155, isSpeaking = true, speechDutyCycle = 0.25f, nowNanos = t)!!
             escalated = f.loadLevel
         }
         assertTrue(escalated in listOf("High", "Overload"), "High exertion + dual-task load should escalate, got $escalated")
@@ -183,12 +234,13 @@ class GaitAnalyzerTest {
     @Test
     fun testCusumRejectsSingleGlitchEnforcesDownwardDwellAndIgnoresPaceChangesInMentalHr() {
         val analyzer = GaitAnalyzer(restingHrSeed = 65.0)
-        analyzer.bypassCalibrationWithNorms()
+        analyzer.bypassCalibrationWithNorms(seatedHrBpm = 65)
         var t = 500_000_000_000L
 
         // Steady warm-up at HR 85 while walking
-        repeat(10) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(495L, 505L))
+        repeat(10) { tick ->
+            val pair = if (tick % 2 == 0) listOf(495L, 495L) else listOf(505L, 505L)
+            t = feedStepsAtInterval(analyzer, t, 2, pair)
             analyzer.analyze(currentHr = 85, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
         }
 
@@ -198,25 +250,27 @@ class GaitAnalyzerTest {
         val spikeFeat = analyzer.analyze(currentHr = 85, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)!!
         assertEquals("Low", spikeFeat.loadLevel, "Single missed/noisy step must not spike load level")
 
-        // Push up into High / Overload via simultaneous dual-task load (gait jitter + sustained speech),
+        // Push up into High / Overload via simultaneous dual-task load (stride jitter + sustained speech),
         // then test downward dwell hysteresis and recovery
-        repeat(20) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(475L, 525L)) // ~5% CV -> zGait = 3.0
-            analyzer.analyze(currentHr = 85, isSpeaking = true, speechDutyCycle = 0.75f, nowNanos = t)
+        repeat(20) { tick ->
+            val pair = if (tick % 2 == 0) listOf(475L, 475L) else listOf(525L, 525L) // ~5% stride CV -> zGait = 3.0
+            t = feedStepsAtInterval(analyzer, t, 2, pair)
+            analyzer.analyze(currentHr = 85, isSpeaking = true, speechDutyCycle = 0.30f, nowNanos = t)
         }
-        val peakLevel = analyzer.analyze(currentHr = 85, isSpeaking = true, speechDutyCycle = 0.75f, nowNanos = t)!!.loadLevel
+        val peakLevel = analyzer.analyze(currentHr = 85, isSpeaking = true, speechDutyCycle = 0.30f, nowNanos = t)!!.loadLevel
         assertTrue(peakLevel in listOf("High", "Overload"), "Expected combined dual-task High/Overload, got $peakLevel")
 
         // First calm recovery tick must stay elevated due to EWMA + minDownDwellTicks hysteresis
-        t = feedStepsAtInterval(analyzer, t, 2, listOf(495L, 505L))
+        t = feedStepsAtInterval(analyzer, t, 2, listOf(495L, 495L))
         val firstCalmFeat = analyzer.analyze(currentHr = 85, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)!!
         assertEquals(peakLevel, firstCalmFeat.loadLevel, "First calm tick must not instantly drop tier")
 
         // Continuous walking slowdown (500ms -> 620ms = ~23 spm cadence drop while still walking!)
         // Must NOT trigger a stop recovery mute on mentalHrScore if HR is elevated above target
         var calmWalkFeat: GaitFeatures? = null
-        repeat(12) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(615L, 625L))
+        repeat(12) { tick ->
+            val pair = if (tick % 2 == 0) listOf(615L, 615L) else listOf(625L, 625L)
+            t = feedStepsAtInterval(analyzer, t, 2, pair)
             calmWalkFeat = analyzer.analyze(currentHr = 120, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)
         }
         val slowWalkFeat = requireNotNull(calmWalkFeat)
@@ -225,8 +279,9 @@ class GaitAnalyzerTest {
 
         // Sustained calm ticks past EWMA decay + dwell hysteresis must recover back to Low
         var recoveredFeat = slowWalkFeat
-        repeat(35) {
-            t = feedStepsAtInterval(analyzer, t, 2, listOf(495L, 505L))
+        repeat(35) { tick ->
+            val pair = if (tick % 2 == 0) listOf(495L, 495L) else listOf(505L, 505L)
+            t = feedStepsAtInterval(analyzer, t, 2, pair)
             recoveredFeat = analyzer.analyze(currentHr = 85, isSpeaking = false, speechDutyCycle = 0f, nowNanos = t)!!
         }
         assertEquals("Low", recoveredFeat.loadLevel, "Sustained calm walking must recover back to Low")
@@ -239,4 +294,3 @@ class GaitAnalyzerTest {
         assertEquals(0.0, stoppedFeat.gaitZScore, 1e-6, "Stopped state should keep gait departure neutral")
     }
 }
-

@@ -1,10 +1,10 @@
 # CAMCSCHAR Demo — Real-Time Cognitive Load Pipeline Specification
 
-**Status:** Implemented — **audio-first pivot v2 + frozen per-subject statistical/EWMA pipeline**.
-**Last updated:** 2026-11-27
+**Status:** Implemented — **audio-first pivot v2 + frozen per-subject statistical/EWMA pipeline (stride-time CV, seated-locked resting HR, ITU-T P.59 VAD scaling)**.
+**Last updated:** 2026-12-05
 **Scope:** Android app (`app/src/main/kotlin/org/example/`), offline calibration tooling (`tools/`), and data schema consumed by `visualizer/`.
 
-This document describes the complete real-time pipeline: manual pre-tour baseline
+This document describes the complete real-time pipeline: seated resting-HR lock and manual pre-tour baseline
 calibration, how raw sensor streams are acquired, normalized, smoothed via a bounded
 stationary EWMA controller, how the load level drives the headphone-only adaptive tour,
 and how telemetry is logged for the visualizer and pilot calibration audit.
@@ -14,10 +14,10 @@ and how telemetry is logged for the visualizer and pilot calibration audit.
 ## 1. Overview
 
 The system estimates a participant's cognitive load in real time while they walk a
-campus tour, and adapts a **hands-free headphone audio tour** (speech rate, inter-line
+campus tour holding the smartphone naturally in hand, and adapts a **hands-free headphone audio tour** (speech rate, inter-line
 pausing, script density, and overload pause/recap) to that estimate. Load is
 computed every **1 second** from three normalized components inside `StatisticalLoadModel` —
-**within-subject gait Step-Time CV departure**, **sustained Silero VAD vocal duty cycle**,
+**within-subject gait Stride-Time CV departure**, **sustained Silero VAD vocal duty cycle (ITU-T P.59 scaled)**,
 and an **ACSM Moderate-to-Vigorous `%HRR` capacity-reserve hinge** — plus logged-only
 diagnostics (`mental_hr_bpm`, HRV, ambient RF/acoustic, GPS). See `design-choices.md`
 for literature justifications and citations.
@@ -26,7 +26,8 @@ for literature justifications and citations.
 headphones/earphones (loudspeaker mode and ducking are out of scope) behind a
 `PresentationMode` flag — `MULTIMODAL` (legacy v1 visuals), `AUDIO_FIRST` (minimal
 eyes-free UI) or `AUDIO_ONLY` (no in-tour UI). Before the tour screen (`Start Tour`)
-unlocks, `CalibrationScreen` enforces a manual 60-second quiet-walking baseline capture
+unlocks, `CalibrationScreen` locks the participant's seated resting HR upon pressing
+**"Begin Calibration"** and enforces a manual 60-second quiet-walking baseline capture
 (`BaselineCalibrator`). Details in §4–§7.
 
 ```
@@ -36,10 +37,10 @@ unlocks, `CalibrationScreen` enforces a manual 60-second quiet-walking baseline 
         ▼                              ▼                          ▼
  BleHeartRateManager            GaitSensorManager          VoiceSensorManager
   • HR (bpm)                     • step timestamps (ns)     • isSpeaking (debounced)
-  • RR intervals (1/1024 s)      • Step-Time CV (%)         • speechDutyCycle10s
+  • RR intervals (1/1024 s)      • Stride-Time CV (%)       • speechDutyCycle10s
         │                              │                          │
         └──────────► GaitAnalyzer.analyze(hr, isSpeaking, duty) ◄─────────┘
-                      + BaselineCalibrator (60s Median/MAD lock)
+                      + Seated restingHr lock + BaselineCalibrator (60s Median/MAD)
                                    │
                      ┌─────────────┼───────────────────────┐
                      ▼             ▼                       ▼
@@ -59,7 +60,7 @@ unlocks, `CalibrationScreen` enforces a manual 60-second quiet-walking baseline 
 Key evolution vs. earlier heuristics:
 - **HRV (SDNN/RMSSD)** remains logged-only (motion PPG sits at the ~3–10 ms noise floor).
 - **Cadence-corrected `mental_hr_bpm`** (with stop-only recovery and asymmetric kinetics) is also **logged-only** rather than feeding the live EWMA filter, due to incline/cadence bias on campus stairs (`design-choices.md §5`).
-- Raw population gait cutoffs (`500 ms` / `20 ms`) and instant `+1` speech bumps are replaced by per-participant **Median + MAD Step-Time CV** normalization, **sustained 10 s VAD duty cycle**, and a structurally bounded **`40–60% HRR`** reserve hinge.
+- Alternate-foot step-time intervals (`t[i] − t[i−1]`) are replaced by same-foot **Stride-Time CV (`t[i] − t[i−2]`)** normalized via per-participant **Median + MAD** to cancel unilateral handheld L/R asymmetry; `restingHr` is **locked directly at seated baseline** on pressing "Begin Calibration" (eliminating online upward drift); and `zVoice` is scaled to **ITU-T P.59 / Brady (1968)** raw conversational speech activity (`27.6%`).
 
 ---
 
@@ -148,20 +149,20 @@ From the 20-step nanosecond buffer (automatically resetting stale buffers upon s
 
 - **Walking state:** `isWalking = (time since last step < 4.0 s) AND (≥ 2 steps seen)`.
 - **Active stepping freshness:** `isActivelyStepping = isWalking AND (time since last step ≤ 1.5 s)` — while waiting out seconds `1.5–4.0` during a halt, gait departure holds neutral (`0.0`) instead of holding stale braking tails.
-- Step intervals are gated to **300–1200 ms**, then filtered by a relative-median inlier band (**`0.65×median .. 1.45×median`**) whenever `≥ 4` intervals are present so 1–2 slow deceleration steps or missed beats do not spike SD.
-- **Coefficient of Variation:** `stepCvPct = (stepTimeVar / avgStepTime) × 100` (while `isActivelyStepping` with `≥ 2` inlier intervals).
+- **Same-foot stride intervals (`t[i] − t[i−2]`):** Once `≥ 4` step timestamps are buffered, consecutive same-foot stride intervals are computed and gated to **600–2400 ms**, then filtered by a relative-median inlier band (**`0.65×median .. 1.45×median`**) whenever `≥ 4` intervals are present so 1–2 slow deceleration steps or missed beats do not spike SD. Same-foot stride intervals cancel periodic left/right arm-swing asymmetry in handheld carry (`design-choices.md §1`).
+- **Derived step time & Coefficient of Variation:** `avgStepTime = avgStrideTime / 2.0`, and `strideCvPct = (strideTimeVar / avgStrideTime) × 100` (while `isActivelyStepping` with `≥ 2` inlier stride intervals; persisted in the existing `step_cv_pct` / `step_variance` schema fields alongside `stride_time_ms`).
 
-Before the tour screen unlocks, `CalibrationScreen` requires pressing **"Begin Calibration (60 s Walk)"** to collect `baselineTargetTicks = 60` calm silent walking ticks (`isActivelyStepping && !isSpeaking`), freezing each participant's baseline using outlier-robust statistics:
+Before the tour screen unlocks, `CalibrationScreen` requires pressing **"Begin Calibration (60 s Walk)"** once seated HR stabilizes (locking `restingHr` at that instant), then collecting `baselineTargetTicks = 60` calm silent walking ticks (`isActivelyStepping && !isSpeaking`), freezing each participant's stride-CV baseline using outlier-robust statistics:
 
 ```
-cv0      = median(stepCvSamples)
+cv0      = median(strideCvSamples)
 sigmaCv0 = max(1.4826 × median(|cv − cv0|), 0.40 %)   // variance floor 0.40 %
 ```
 
 While uncalibrated (or under Debug bypass), healthy young-adult norms apply (`stepTime = 500 ms`, `cv0 = 1.5 %`, `sigmaCv0 = 0.5 %`). Standardized cognitive-motor departure is capped strictly below `High (4.0)`:
 
 ```
-zGait = clamp((stepCvPct − cv0) / sigmaCv0, 0, 3.0)   // 0.0 when stopped / idle > 1.5 s
+zGait = clamp((strideCvPct − cv0) / sigmaCv0, 0, 3.0)   // 0.0 when stopped / idle > 1.5 s
 ```
 
 ---
@@ -170,9 +171,9 @@ zGait = clamp((stepCvPct − cv0) / sigmaCv0, 0, 3.0)   // 0.0 when stopped / id
 
 All timing-dependent state advances by `dt` every tick, even when HR is missing.
 
-### 5.1 Adaptive resting HR (`restingHr`) and smoothing
+### 5.1 Seated-locked resting HR (`restingHr`) and smoothing
 
-`restingHr` adapts asymmetrically (`α_drop = 0.15`, `α_rise = 0.001` from seed `70.0`), and `hrSmoothed` applies an EMA with **τ = 15 s** (`α = 1 − e^(−dt/τ)`).
+While the participant is seated quietly on `CalibrationScreen`, researchers monitor live BLE HR. When HR stabilizes at the resting baseline, pressing **"Begin Calibration"** locks the live physiologically valid HR (`30–220 bpm`) directly as `restingHr` (also seeding `hrSmoothed` and `hrPredicted`). `restingHr` **never drifts** during calibration or walking, and resets when the next participant presses **"Begin Calibration"** (or `resetSession()` reverts to seed `70.0`). Valid incoming HR values (`30–220 bpm`) update `hrSmoothed` via an EMA with **τ = 15 s** (`α = 1 − e^(−dt/τ)`).
 
 ### 5.2 Cadence and ACSM Physical Capacity Reserve (`strainReserveBonus`)
 
@@ -183,13 +184,13 @@ hrrFraction = (hrSmoothed − restingHr) / max(HRmax − restingHr, 1.0)
 strainScore = clamp(hrrFraction / 0.50 × 100, 0, 100)      // logged 0–100 diagnostic
 ```
 
-For live cognitive-load reserve adjustment, `%HRR` applies an **ACSM Moderate (40%) → Vigorous (60%) piecewise hinge** structurally capped below `threshMedium (2.0)`:
+For live cognitive-load reserve adjustment, `%HRR` applies an **ACSM Moderate (40%) → Vigorous (60%) piecewise hinge** capped at `+1.50σ`:
 
 ```
 strainReserveBonus = clamp((hrrFraction − 0.40) / 0.20, 0, 1.0) × 1.50
 ```
 
-Light/moderate walking (`≤ 40% HRR`) contributes **0.0**; steep stairs alone (`≥ 60% HRR`) add at most `+1.50σ` (preserving `< Medium` unless concurrent gait or vocal departure occurs).
+Light/moderate walking (`≤ 40% HRR`) contributes **0.0**; vigorous aerobic exertion (`≥ 60% HRR`, e.g., steep stairs) adds up to `+1.50σ`, which stays `< Medium` if stride is completely steady and silent (`zCog = 0`) and combines with gait instability or speech to escalate into `Medium`, `High`, or `Overload` (`design-choices.md §4`).
 
 ### 5.3 Exploratory mental HR residual (`mental_hr_bpm` — logged only)
 
@@ -206,15 +207,15 @@ When transitioning walking → stopped (`lastIsWalking && !isWalking`), a **20 s
 
 ## 6. Fusion → Stationary EWMA & Hysteresis (`InnovationCusumController`)
 
-Cognitive channels carry equal unit weights (`1.0×`), with per-channel ceilings ensuring neither gait (`max 3.0`) nor voice (`max 2.5`) alone reaches `High` or `Overload`:
+Cognitive channels carry equal unit weights (`1.0×`), with per-channel ceilings ensuring neither gait (`max 3.0`) nor voice (`max 2.5`) alone reaches `High` or `Overload`. `zVoice` is scaled to **ITU-T P.59 / Brady (1968)** raw conversational speech activity (`27.6%` without hangover):
 
 ```
 vocalDuty = speechDutyCycle10s (or 0.50 if omitted & isSpeaking)
-zVoice    = clamp((vocalDuty − 0.10) / 0.25, 0, 2.5)       // rejects <10% transient noise; continuous speech saturates at Medium
+zVoice    = clamp((vocalDuty − 0.05) / 0.09, 0, 2.5)       // rejects <5% transients; saturates at 27.5% raw duty
 zCog      = zGait + zVoice
 ```
 
-A stationary first-order **EWMA control filter** (`τ_ewma = 6.0 s`) tracks current steady-state load level without winding up indefinitely over time, and adds the bounded `%HRR` reserve boost:
+A stationary first-order **EWMA control filter** (`τ_ewma = 6.0 s`, reset cleanly on tour start via `resetLoadController()`) tracks current steady-state load level without winding up indefinitely over time, and adds the bounded `%HRR` reserve boost:
 
 ```
 alpha = 1 − e^(−dt / 6.0)
@@ -332,10 +333,10 @@ recap), **no adaptation**; GPS geofencing still triggers POI content.
 
 ## 8. Data recording (`ExperimentDataManager`)
 
-A sample is written when the state hash changes (event, `trigger: "event"`) or at least
-1 s has elapsed (`trigger: "periodic"`). State hash covers `poi, loadLevel,
-combinedLoadIndex, isAutoMode, isDetailed, isLargeImageMode, isSpeaking, scriptLine,
-ttsSpeed, interLineDelay, isCheckpointActive, presentationMode`.
+A sample is written when the discrete state hash changes (event, `trigger: "event"`) or at least
+1 s has elapsed (`trigger: "periodic"`). State hash covers `poi, activeScriptPoi, loadLevel,
+isAutoMode, isDetailed, isLargeImageMode, isSpeaking, scriptLine,
+ttsSpeed, interLineDelay, isCheckpointActive, presentationMode, baselineCalibrated, pilotRunTag` (excluding continuous `combinedLoadIndex` so periodic 1 Hz ticks do not rewrite the file every second).
 File: `experiment_<timestamp>.json` in app-external storage; flushed every 5 samples and
 on every state change.
 
@@ -346,24 +347,27 @@ on every state change.
 | `timestamp` | wall clock (`yyyy-MM-dd'T'HH:mm:ss.SSSZ`) |
 | `hr` | armband HR (bpm), `null` before first contact |
 | `hrv_rmssd` | RMSSD of the filtered RR window (ms) — **logged, not scored** |
-| `step_variance` | `stepTimeVar` (ms) |
-| `step_time_ms` | mean accepted step interval (ms) |
+| `step_variance` | `strideTimeVar` — stride-time SD (ms; key preserved for visualizer) |
+| `step_time_ms` | derived mean step time (`avgStrideTime / 2`, ms) |
+| `stride_time_ms` | mean inlier same-foot stride interval `t[i] − t[i−2]` (ms) |
 | `cadence_spm` | step cadence (steps/min while `isWalking`) |
 | `is_walking` | walking activity gate (`true` / `false`) |
-| `step_cv_pct` | within-window step-time Coefficient of Variation (`%`) |
+| `step_cv_pct` | within-window same-foot **stride-time** Coefficient of Variation (`%`; key preserved) |
 | `hrr_fraction` | un-clamped Karvonen `%HRR` fraction |
-| `gait_z_score` | bounded within-subject gait CV departure (`0–3.0σ`) |
+| `resting_hr_bpm` | locked seated resting HR captured on "Begin Calibration" press (bpm) |
+| `gait_z_score` | bounded within-subject stride-CV departure (`0–3.0σ`) |
 | `voice_z_score` | bounded sustained 10 s VAD duty departure (`0–2.5σ`) |
 | `strain_reserve_bonus` | ACSM `40–60% HRR` reserve boost (`0.0–1.5σ`) |
 | `cusum_score` | smoothed stationary cognitive EWMA statistic (`E_t`, JSON key preserved) |
 | `baseline_calibrated` | `true` once 60 s manual walking baseline locks |
-| `baseline_step_cv_pct` | frozen baseline `cv0` (`%`) |
+| `baseline_step_cv_pct` | frozen baseline median stride CV `cv0` (`%`) |
+| `baseline_sigma_step_cv_pct` | frozen baseline stride-CV dispersion `sigmaCv0` (`max(1.4826×MAD, 0.40%)`) |
 | `pilot_run_tag` | `study` \| `pilot_terrain_only` \| `pilot_terrain_distractors` |
 | `mental_hr_bpm` | stop-gated cadence residual (bpm, **logged only**) |
 | `physical_strain_score` | Karvonen strain diagnostic (0–100) |
 | `combined_load_index` | `(E_t + strain_reserve_bonus) × 25.0` |
 | `load_level` | hysteresis-filtered state (`Low`–`Overload`) |
-| `poi`, `script_line` | tour position |
+| `poi`, `active_script_poi`, `script_line` | GPS geofence area, active playing POI script, and line index |
 | `is_speaking` | voice channel output |
 | `is_auto_mode`, `is_detailed_script`, `is_large_image_mode` | tour state (`is_large_image_mode` non-trivial only under `MULTIMODAL`) |
 | `tts_speed` | active playback rate (×) *(new, v2)* |
@@ -411,22 +415,22 @@ series emphasized). Upload a session JSON or place it at `visualizer/data/latest
 |---|---|---|
 | `HR_SMOOTH_TAU_SEC` | 15 | EMA τ on measured HR |
 | `HR_ONSET_TAU_SEC` / `HR_RECOVERY_TAU_SEC` | 20 / 40 | asymmetric vagal onset vs parasympathetic decay lag |
-| `RESTING_HR_DROP_ALPHA` | 0.15 | resting-HR downward adaptation per tick |
-| `RESTING_HR_RISE_ALPHA` | 0.001 | resting-HR upward drift per tick |
+| `MIN_VALID_HR_BPM` / `MAX_VALID_HR_BPM` | 30 / 220 | physiological plausibility bounds on incoming BLE HR |
+| `restingHr` lock | Locked on Begin Calibration | captures live seated BLE HR with zero online drift; resets on next calibration |
 | `RECOVERY_WINDOW_SEC` | 20 | logged-only `mentalHr` mute triggered on walk→stop transition |
 | `MENTAL_RAMP_SEC` | 10 | ramp-in of logged `mentalHr` on walking resume |
 | `baselineTargetTicks` | 60 | manual pre-tour calm walking baseline ticks (`CalibrationScreen`) |
-| Normative `cv0` / `sigmaCv0` / floor | 1.5% / 0.5% / 0.4% | healthy young-adult warm-start CV & minimum dispersion |
+| Normative `cv0` / `sigmaCv0` / floor | 1.5% / 0.5% / 0.4% | healthy young-adult warm-start stride CV & minimum dispersion |
 | `stopTimeoutSec` / `stepFreshnessSec` | 4.0 s / 1.5 s | stop window and active step freshness gate |
-| `stepOutlierLowRatio` / `HighRatio` | 0.65 / 1.45 | relative-median inlier filter against braking/missed beats |
-| `voiceDutyDeadzone` / `voiceDutyScale` | 0.10 / 0.25 | 10 s Silero VAD duty-cycle z-score parameters |
-| `hrrDeadzone` / `hrrFullScale` / cap | 0.40 / 0.60 / 1.50 | ACSM Moderate→Vigorous `%HRR` reserve hinge & strict cap |
+| Stride interval gate / inlier band | 600–2400 ms / 0.65–1.45× med | same-foot stride (`t[i]−t[i−2]`) bounds and outlier filter |
+| `voiceDutyDeadzone` / `voiceDutyScale` | 0.05 / 0.09 | 10 s raw Silero VAD duty z-score (ITU-T P.59 / Brady 1968: 27.6% conversational activity) |
+| `hrrDeadzone` / `hrrFullScale` / cap | 0.40 / 0.60 / 1.50 | ACSM Moderate→Vigorous `%HRR` reserve hinge & cap |
 | `zGaitMax` / `zVoiceMax` | 3.0 / 2.5 | single-channel ceilings (prevents single-channel `High`/`Overload`) |
 | `ewmaTauSec` | 6.0 s | stationary cognitive EWMA filter time constant |
 | Level thresholds (`Med / High / Ovl`) | 2.0 / 4.0 / 5.5 (50 / 100 / 137.5) | `effectiveEvidence` boundaries (×25 on `combinedLoadIndex`) |
 | `minDownDwellTicks` | 5 | consecutive lower-tier ticks required before stepping down |
 | `walkingHrCoefficient` (a) | 0.30 | predicted HR rise per step/min (logged-only residual) |
-| `restingHrSeed` | 70.0 | initial resting HR (self-corrects) |
+| `restingHrSeed` | 70.0 | fallback resting HR when HR armband is unavailable at calibration start |
 | `participantAge` | 25 | for Tanaka HRmax (208 − 0.7·age) |
 | `AudioTourParams.AUDIO_LOW` (§7.1) | 1.0× / 300 ms | audio-mode Low pins (also the static control's pause) |
 | `AudioTourParams.AUDIO_MEDIUM` (§7.1) | 0.85× / 1500 ms | audio-mode Medium pins |
@@ -438,20 +442,18 @@ series emphasized). Upload a session JSON or place it at `visualizer/data/latest
 
 ## 11. What the experiment requires (and freezes)
 
-1. Keep the participant **seated and quiet for 2–3 minutes** before starting the walk
-   so `restingHr` stabilizes.
-2. Complete the mandatory **manual 60-second quiet walk calibration** on `CalibrationScreen`
+1. Keep the participant **seated and quiet** while researchers monitor live BLE HR until it stabilizes at resting baseline, then press **"Begin Calibration (60 s Walk)"** to lock `restingHr` directly at that moment.
+2. Complete the mandatory **manual 60-second quiet handheld walk calibration** on `CalibrationScreen`
    before the `TourScreen` (`Start Tour`) unlocks.
-3. **Fix the headphone kit and Android TTS engine/voice** across all sessions.
-4. Before launching the `N = 30` cohort, audit bounded anti-chatter constants on the
-   `2 × 5` researcher pilot split (`2 Terrain-Only`, `3 Terrain + Distractors`) using
-   `tools/analyze_pilot_calibration.py`, then **freeze the APK identically across all 30 participants**.
+3. **Fix the headphone kit, handheld carry, and Android TTS engine/voice** across all sessions.
+4. Before launching the `N = 30` cohort, audit bounded constants on the
+   researcher pilot runs using `tools/analyze_pilot_calibration.py`, then **freeze the APK identically across all 30 participants**.
 
 ---
 
 ## 12. Rationale and references
 
-See `design-choices.md` for full literature rationales (`Tanaka et al. 2001`, Karvonen `%HRR` & ACSM intensity zones, Lambourne & Tomporowski 2010 exercise-cognition meta-regression, Michael Myrtek's Additional Heart Rate & its documented incline limitation, Mach et al. 2022, Makowiec-Dąbrowska et al. 1992, Nunan et al. 2010, and healthy young-adult dual-task gait CV norms).
+See `design-choices.md` for full literature rationales (`Tanaka et al. 2001`, Karvonen `%HRR` & ACSM intensity zones, `Lambourne & Tomporowski 2010`, `Woollacott & Shumway-Cook 2002`, `Al-Yahya et al. 2011`, `ITU-T Recommendation P.59` & `Brady 1968`, `Hausdorff 2005`, `Hollman et al. 2010`, `Galna et al. 2013`, `Riva et al. 2014`, `Lucas & Saccucci 1990`, Michael Myrtek's Additional Heart Rate & its incline limitation, `Mach et al. 2022`, `Makowiec-Dąbrowska et al. 1992`, and `Nunan et al. 2010`).
 
 ## 13. Known limitations
 

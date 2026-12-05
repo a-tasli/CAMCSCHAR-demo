@@ -533,7 +533,7 @@ fun GaitApp(
                             Text("Reset Calibration", fontSize = 11.sp)
                         }
                         OutlinedButton(
-                            onClick = { analyzer.bypassCalibrationWithNorms() },
+                            onClick = { analyzer.bypassCalibrationWithNorms(hrValue) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                         ) {
@@ -602,9 +602,9 @@ fun GaitApp(
                 modifier = Modifier.align(Alignment.Start)
             )
 
-            ParameterRow("Step Time", String.format(Locale.US, "%.0f ms", features?.stepTime ?: 0.0))
+            ParameterRow("Step / Stride Time", String.format(Locale.US, "%.0f / %.0f ms", features?.stepTime ?: 0.0, features?.strideTime ?: 0.0))
             ParameterRow(
-                "Step Variability / CV",
+                "Stride Variability / CV",
                 String.format(Locale.US, "%.1f ms (%.2f%%)", features?.stepTimeVariability ?: 0.0, features?.stepCvPercent ?: 0.0)
             )
             ParameterRow("Location", location?.let { String.format(Locale.US, "%.5f, %.5f", it.latitude, it.longitude) } ?: "Waiting for GPS...")

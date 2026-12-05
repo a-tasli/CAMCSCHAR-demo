@@ -51,7 +51,7 @@ fun CalibrationScreen(
             )
 
             Text(
-                text = "Wear the wired headset and HR armband. After seated resting HR stabilizes, press the button below and walk quietly at a natural pace for ${calibrationState.targetTicks} seconds before the tour begins.",
+                text = "Wear the wired headset and HR armband while seated. Once seated heart rate stabilizes, press the button below to lock resting HR and walk quietly holding the phone naturally for ${calibrationState.targetTicks} seconds before the tour begins.",
                 fontSize = 14.sp,
                 color = Color.DarkGray,
                 textAlign = TextAlign.Center,
@@ -75,10 +75,16 @@ fun CalibrationScreen(
                     )
                     ParameterRow(
                         label = "HR Armband ($bleState)",
-                        value = hrValue?.let { "$it BPM (rest ~${String.format(Locale.US, "%.0f", restingHrBpm)})" } ?: "Waiting..."
+                        value = hrValue?.let {
+                            if (isCalibrating) {
+                                "$it BPM (rest locked: ${String.format(Locale.US, "%.0f", restingHrBpm)})"
+                            } else {
+                                "$it BPM (locks on Begin)"
+                            }
+                        } ?: "Waiting..."
                     )
                     val walkingFeatures = features?.takeIf { it.isWalking }
-                    val stepCvText = if (walkingFeatures != null && walkingFeatures.stepCvPercent > 0.0) {
+                    val strideCvText = if (walkingFeatures != null && walkingFeatures.stepCvPercent > 0.0) {
                         String.format(Locale.US, "%.2f %%", walkingFeatures.stepCvPercent)
                     } else {
                         "--"
@@ -92,8 +98,8 @@ fun CalibrationScreen(
                         }
                     )
                     ParameterRow(
-                        label = "Live Step CV",
-                        value = stepCvText
+                        label = "Live Stride CV",
+                        value = strideCvText
                     )
                     ParameterRow(
                         label = "Silero VAD Mic",

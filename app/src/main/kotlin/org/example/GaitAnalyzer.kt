@@ -28,13 +28,16 @@ data class GaitFeatures(
     // Statistical + CUSUM controller telemetry (design-choices.md)
     val hrrFraction: Double = 0.0,
     val stepCvPercent: Double = 0.0,
+    val strideTime: Double = 0.0,
     val gaitZScore: Double = 0.0,
     val voiceZScore: Double = 0.0,
     val strainReserveBonus: Double = 0.0,
     val cusumScore: Double = 0.0,
     val baselineCalibrated: Boolean = false,
     val baselineProgress: Float = 0f,
-    val baselineStepCvPct: Double = 1.5
+    val baselineStepCvPct: Double = 1.5,
+    val baselineSigmaStepCvPct: Double = 0.5,
+    val restingHrBpm: Double = 70.0
 )
 
 class GaitAnalyzer(
@@ -74,16 +77,25 @@ class GaitAnalyzer(
         const val HR_SMOOTH_TAU_SEC = 15.0          // EMA time constant on measured HR
         const val HR_ONSET_TAU_SEC = 20.0           // fast vagal withdrawal when activity rises
         const val HR_RECOVERY_TAU_SEC = 40.0        // slower parasympathetic recovery on drop/stop
-        const val RESTING_HR_DROP_ALPHA = 0.15      // fast adaptation of resting HR downward
-        const val RESTING_HR_RISE_ALPHA = 0.001     // near-frozen upward drift
+        const val MIN_VALID_HR_BPM = 30             // physiological plausibility floor for PPG readings
+        const val MAX_VALID_HR_BPM = 220            // physiological plausibility ceiling for PPG readings
         const val RECOVERY_WINDOW_SEC = 20.0        // mental residual muted only on walk->stop tail
         const val MENTAL_RAMP_SEC = 10.0            // ramp-in at end of stop recovery window
         const val STRAIN_FULL_SCALE_HRR = 0.50      // %HRR scale for 0-100 diagnostic display
         const val MENTAL_HR_FULL_SCALE_BPM = 8.0    // 8 bpm residual scale for diagnostic display
     }
 
+    /**
+     * Locks the participant's seated resting HR (when provided & physiologically valid)
+     * and begins the 60 s calm-walking stride-CV baseline calibration.
+     */
     @Synchronized
-    fun startCalibration() {
+    fun startCalibration(seatedHrBpm: Int? = null) {
+        if (seatedHrBpm != null && seatedHrBpm in MIN_VALID_HR_BPM..MAX_VALID_HR_BPM) {
+            restingHr = seatedHrBpm.toDouble()
+            hrSmoothed = restingHr
+            hrPredicted = restingHr
+        }
         baselineCalibrator.startCalibration()
         cusumController.reset()
         _calibrationState.value = baselineCalibrator.snapshot()
@@ -97,9 +109,20 @@ class GaitAnalyzer(
     }
 
     @Synchronized
-    fun bypassCalibrationWithNorms() {
+    fun bypassCalibrationWithNorms(seatedHrBpm: Int? = null) {
+        if (seatedHrBpm != null && seatedHrBpm in MIN_VALID_HR_BPM..MAX_VALID_HR_BPM) {
+            restingHr = seatedHrBpm.toDouble()
+            hrSmoothed = restingHr
+            hrPredicted = restingHr
+        }
         baselineCalibrator.bypassWithNorms()
         _calibrationState.value = baselineCalibrator.snapshot()
+    }
+
+    /** Resets EWMA / hysteresis state when starting a tour without clearing locked baselines or resting HR. */
+    @Synchronized
+    fun resetLoadController() {
+        cusumController.reset()
     }
 
     @Synchronized
@@ -199,33 +222,37 @@ class GaitAnalyzer(
         } else 0.0
 
         var avgStepTime = 0.0
-        var stepTimeVar = 0.0
-        var validStepCount = 0
+        var avgStrideTime = 0.0
+        var strideTimeVar = 0.0
+        var validStrideCount = 0
 
-        if (isActivelyStepping && stepTimestamps.size >= 3) {
-            val rawIntervals = mutableListOf<Double>()
-            for (i in 1 until stepTimestamps.size) {
-                val timeDiffMs = (stepTimestamps[i] - stepTimestamps[i - 1]) / 1_000_000.0
-                if (timeDiffMs in 300.0..1200.0) {
-                    rawIntervals.add(timeDiffMs)
+        // Same-foot stride intervals (t[i] - t[i-2], plausible range 600..2400 ms) cancel
+        // unilateral L/R placement and arm-swing asymmetry in handheld carry (design-choices.md §1).
+        if (isActivelyStepping && stepTimestamps.size >= 4) {
+            val rawStrideIntervals = mutableListOf<Double>()
+            for (i in 2 until stepTimestamps.size) {
+                val strideDiffMs = (stepTimestamps[i] - stepTimestamps[i - 2]) / 1_000_000.0
+                if (strideDiffMs in 600.0..2400.0) {
+                    rawStrideIntervals.add(strideDiffMs)
                 }
             }
-            val stepTimes = BaselineCalibrator.filterStepInliers(
-                intervals = rawIntervals,
+            val strideTimes = BaselineCalibrator.filterStepInliers(
+                intervals = rawStrideIntervals,
                 lowRatio = config.stepOutlierLowRatio,
                 highRatio = config.stepOutlierHighRatio
             )
-            validStepCount = stepTimes.size
-            if (stepTimes.isNotEmpty()) {
-                avgStepTime = stepTimes.average()
-                stepTimeVar = if (stepTimes.size > 1) {
-                    sqrt(stepTimes.map { (it - avgStepTime).pow(2) }.average())
+            validStrideCount = strideTimes.size
+            if (strideTimes.isNotEmpty()) {
+                avgStrideTime = strideTimes.average()
+                avgStepTime = avgStrideTime / 2.0
+                strideTimeVar = if (strideTimes.size > 1) {
+                    sqrt(strideTimes.map { (it - avgStrideTime).pow(2) }.average())
                 } else 0.0
             }
         }
 
-        val stepCvPct: Double? = if (isActivelyStepping && validStepCount >= 2 && avgStepTime > 0.0) {
-            (stepTimeVar / avgStepTime) * 100.0
+        val strideCvPct: Double? = if (isActivelyStepping && validStrideCount >= 2 && avgStrideTime > 0.0) {
+            (strideTimeVar / avgStrideTime) * 100.0
         } else {
             null
         }
@@ -234,7 +261,7 @@ class GaitAnalyzer(
             isWalking = isActivelyStepping,
             isSpeaking = isSpeaking,
             stepTimeMs = if (avgStepTime > 0.0) avgStepTime else null,
-            stepCvPct = stepCvPct
+            stepCvPct = strideCvPct
         )
         val baseline = baselineCalibrator.snapshot()
         _calibrationState.value = baseline
@@ -244,14 +271,12 @@ class GaitAnalyzer(
             else ((currentTimeNanos - lastAnalyzeNanos) / 1_000_000_000.0).coerceIn(0.1, 10.0)
         lastAnalyzeNanos = currentTimeNanos
 
-        if (currentHr != null) {
-            restingHr = if (currentHr < restingHr) {
-                restingHr + (currentHr - restingHr) * RESTING_HR_DROP_ALPHA
-            } else {
-                restingHr + (currentHr - restingHr) * RESTING_HR_RISE_ALPHA
-            }
-            hrSmoothed = if (hrSmoothed == null) currentHr.toDouble()
-            else hrSmoothed!! + (currentHr - hrSmoothed!!) * (1.0 - exp(-dtSeconds / HR_SMOOTH_TAU_SEC))
+        // restingHr is locked manually at seated baseline via startCalibration(seatedHrBpm)
+        // and never drifts upward during walking. Only physiologically valid HR updates hrSmoothed.
+        val validHr = currentHr?.takeIf { it in MIN_VALID_HR_BPM..MAX_VALID_HR_BPM }
+        if (validHr != null) {
+            hrSmoothed = if (hrSmoothed == null) validHr.toDouble()
+            else hrSmoothed!! + (validHr - hrSmoothed!!) * (1.0 - exp(-dtSeconds / HR_SMOOTH_TAU_SEC))
         }
 
         val cadence = if (isWalking && avgStepTime > 0.0) 60000.0 / avgStepTime else 0.0
@@ -287,10 +312,10 @@ class GaitAnalyzer(
         }
         val mentalScore = (mentalHr / MENTAL_HR_FULL_SCALE_BPM).coerceIn(0.0, 1.0) * 100.0 * mentalWeight
 
-        val hasAnySignal = (currentHr != null) || (stepCvPct != null) || isSpeaking || ((speechDutyCycle ?: 0f) > 0.10f)
+        val hasAnySignal = (validHr != null) || (strideCvPct != null) || isSpeaking || ((speechDutyCycle ?: 0f) > config.voiceDutyDeadzone.toFloat())
         val statOut = cusumController.update(
             isWalking = isActivelyStepping,
-            stepCvPct = stepCvPct,
+            stepCvPct = strideCvPct,
             baseline = baseline,
             isSpeaking = isSpeaking,
             speechDutyCycle = speechDutyCycle,
@@ -300,7 +325,7 @@ class GaitAnalyzer(
         )
 
         val gaitLoadIndex: Double? = when {
-            stepCvPct != null -> (statOut.zGait * 50.0).coerceAtLeast(0.0)
+            strideCvPct != null -> (statOut.zGait * 50.0).coerceAtLeast(0.0)
             !isActivelyStepping -> 0.0
             else -> null
         }
@@ -313,7 +338,7 @@ class GaitAnalyzer(
 
         return GaitFeatures(
             stepTime = avgStepTime,
-            stepTimeVariability = stepTimeVar,
+            stepTimeVariability = strideTimeVar,
             stepRegularity = 0.0, // Deprecated
             strideRegularity = 0.0, // Deprecated
             hrValue = currentHr,
@@ -330,14 +355,17 @@ class GaitAnalyzer(
             mentalHrBpm = mentalHr,
             mentalHrScore = mentalScore,
             hrrFraction = hrrFraction ?: 0.0,
-            stepCvPercent = stepCvPct ?: 0.0,
+            stepCvPercent = strideCvPct ?: 0.0,
+            strideTime = avgStrideTime,
             gaitZScore = statOut.zGait,
             voiceZScore = statOut.zVoice,
             strainReserveBonus = statOut.strainReserveBonus,
             cusumScore = statOut.ewmaScore,
             baselineCalibrated = baseline.isPersonallyCalibrated,
             baselineProgress = baseline.progress,
-            baselineStepCvPct = baseline.stepCvPct
+            baselineStepCvPct = baseline.stepCvPct,
+            baselineSigmaStepCvPct = baseline.sigmaStepCvPct,
+            restingHrBpm = restingHr
         )
     }
 }
