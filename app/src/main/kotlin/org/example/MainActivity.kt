@@ -2,8 +2,10 @@ package org.example
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -20,8 +22,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
+
+/** A required runtime permission that is currently not granted. */
+data class PermissionIssue(
+    val permission: String,
+    val label: String,
+    /** True when the system will no longer show the runtime dialog (must be enabled in Settings). */
+    val permanentlyDenied: Boolean
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -36,13 +49,25 @@ class MainActivity : ComponentActivity() {
     private lateinit var tourManager: TourManager
     private lateinit var dataManager: ExperimentDataManager
 
+    private val _missingPermissions = MutableStateFlow<List<PermissionIssue>>(emptyList())
+    val missingPermissions: StateFlow<List<PermissionIssue>> = _missingPermissions.asStateFlow()
+
+    /** Set once the runtime dialog has been shown at least once, so "permanently denied" detection is reliable. */
+    private var hasRequestedPermissions = false
+
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val granted = permissions.entries.all { it.value }
-        if (granted) {
-            bleManager.startScan()
-            locationSensorManager.start()
+        refreshPermissionState()
+        if (_missingPermissions.value.isEmpty()) {
+            startSensorsRequiringPermissions()
+        } else {
+            val deniedAgain = permissions.entries.count { !it.value }
+            Toast.makeText(
+                this,
+                "$deniedAgain permission(s) still not granted. Grant them in Settings if the dialog no longer appears.",
+                Toast.LENGTH_LONG
+            ).show()
         }
         ambientScanManager.onPermissionsUpdated()
     }
@@ -76,6 +101,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Surface(color = Color.White) {
                     MainAppScreen(
+                        activity = this,
                         analyzer = analyzer,
                         bleManager = bleManager,
                         ambientScanManager = ambientScanManager,
@@ -90,7 +116,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkAndRequestPermissions() {
+    /**
+     * Canonical list of runtime permissions the app requires. SDK-gated so the list
+     * exactly matches what the manifest requests for the running Android version.
+     */
+    private fun requiredRuntimePermissions(): List<String> {
         val permissionsList = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -112,25 +142,104 @@ class MainActivity : ComponentActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             permissionsList.add(Manifest.permission.ACTIVITY_RECOGNITION)
-            permissionsList.add(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            // NOTE: ACCESS_BACKGROUND_LOCATION is deliberately NOT requested here.
+            // On Android 11+ (API 30) the system auto-denies it in the standard runtime
+            // dialog (it can only be granted via Settings > Location > Allow all the time),
+            // and repeated denials set USER_FIXED. Including it made this whole batch fail,
+            // which blocked the BLE auto-connect and location startup entirely.
+            // Nothing in the app currently reads it, so it stays declared in the manifest only.
         }
 
-        val missingPermissions = permissionsList.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
+        return permissionsList
+    }
 
-        if (missingPermissions.isNotEmpty()) {
-            requestPermissionLauncher.launch(missingPermissions.toTypedArray())
+    private fun permissionLabel(permission: String): String = when (permission) {
+        Manifest.permission.ACCESS_FINE_LOCATION -> "Precise location"
+        Manifest.permission.ACCESS_COARSE_LOCATION -> "Approximate location"
+        Manifest.permission.RECORD_AUDIO -> "Microphone"
+        Manifest.permission.POST_NOTIFICATIONS -> "Notifications"
+        Manifest.permission.NEARBY_WIFI_DEVICES -> "Nearby Wi-Fi devices"
+        Manifest.permission.BLUETOOTH_SCAN -> "Bluetooth scanning"
+        Manifest.permission.BLUETOOTH_CONNECT -> "Bluetooth connect"
+        Manifest.permission.BLUETOOTH -> "Bluetooth"
+        Manifest.permission.BLUETOOTH_ADMIN -> "Bluetooth administration"
+        Manifest.permission.ACTIVITY_RECOGNITION -> "Physical activity"
+        else -> permission
+    }
+
+    /**
+     * Re-evaluates every required permission and publishes the missing ones to
+     * [missingPermissions] (which drives the in-app banner).
+     *
+     * "Permanently denied" heuristic: after the runtime dialog has been shown once,
+     * a still-missing permission that no longer offers a rationale dialog can only
+     * be granted through system Settings.
+     */
+    private fun refreshPermissionState(): List<PermissionIssue> {
+        val missing = requiredRuntimePermissions()
+            .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+            .map { permission ->
+                val permanentlyDenied = hasRequestedPermissions &&
+                    !shouldShowRequestPermissionRationale(permission)
+                PermissionIssue(permission, permissionLabel(permission), permanentlyDenied)
+            }
+        _missingPermissions.value = missing
+        return missing
+    }
+
+    private fun startSensorsRequiringPermissions() {
+        bleManager.startScan()
+        locationSensorManager.start()
+        ambientScanManager.start()
+    }
+
+    private fun checkAndRequestPermissions() {
+        val missing = refreshPermissionState()
+        if (missing.isEmpty()) {
+            startSensorsRequiringPermissions()
         } else {
-            bleManager.startScan()
-            locationSensorManager.start()
-            ambientScanManager.start()
+            hasRequestedPermissions = true
+            requestPermissionLauncher.launch(missing.map { it.permission }.toTypedArray())
+        }
+    }
+
+    /** Re-asks askable permissions via the dialog, or falls back to the Settings page. */
+    fun grantMissingPermissions() {
+        val missing = refreshPermissionState()
+        if (missing.isEmpty()) return
+        if (missing.any { it.permanentlyDenied }) {
+            // At least one permission can no longer be requested via the dialog,
+            // so send the user to Settings where everything can be granted at once.
+            openAppSettings()
+        } else {
+            hasRequestedPermissions = true
+            requestPermissionLauncher.launch(missing.map { it.permission }.toTypedArray())
+        }
+    }
+
+    private fun openAppSettings() {
+        try {
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null)
+                )
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
     override fun onResume() {
         super.onResume()
         try {
+            // Re-check after returning from the permission dialog or system Settings,
+            // and refresh the missing-permissions banner. If everything is now granted,
+            // kick off the HR scan that was previously blocked (the sensors below are
+            // started unconditionally and internally no-op without permissions).
+            if (refreshPermissionState().isEmpty() && hasRequestedPermissions) {
+                bleManager.startScan()
+            }
             sensorManager.start()
             voiceManager.start()
             locationSensorManager.start()
@@ -179,6 +288,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MainAppScreen(
+    activity: MainActivity,
     analyzer: GaitAnalyzer,
     bleManager: BleHeartRateManager,
     ambientScanManager: AmbientScanManager,
@@ -191,6 +301,7 @@ fun MainAppScreen(
     var selectedTabIndex by remember { mutableStateOf(0) }
     val tabs = listOf("Tour", "Debug")
     val location by locationSensorManager.location.collectAsState()
+    val missingPermissions by activity.missingPermissions.collectAsState()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val sharedPreferences = context.getSharedPreferences("CAMCSCHAR_PREFS", Context.MODE_PRIVATE)
@@ -356,6 +467,12 @@ fun MainAppScreen(
         )
     } else {
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+            if (missingPermissions.isNotEmpty()) {
+                MissingPermissionsBanner(
+                    missing = missingPermissions,
+                    onGrant = { activity.grantMissingPermissions() }
+                )
+            }
             TabRow(
                 selectedTabIndex = selectedTabIndex,
                 modifier = Modifier.height(72.dp),
@@ -437,6 +554,51 @@ fun MainAppScreen(
                     },
                     onOpenSurvey = { showSurvey = true }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun MissingPermissionsBanner(
+    missing: List<PermissionIssue>,
+    onGrant: () -> Unit
+) {
+    val anyPermanentlyDenied = missing.any { it.permanentlyDenied }
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text(
+                text = "Missing permissions (${missing.size})",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (anyPermanentlyDenied) {
+                    "These permissions were denied. Enable them in Settings for the app to work:"
+                } else {
+                    "These permissions are needed for the tour, sensors and Bluetooth to work:"
+                },
+                fontSize = 13.sp
+            )
+            missing.forEach { issue ->
+                Text(
+                    text = if (issue.permanentlyDenied) {
+                        "• ${issue.label} (enable in Settings)"
+                    } else {
+                        "• ${issue.label}"
+                    },
+                    fontSize = 13.sp
+                )
+            }
+            Button(
+                onClick = onGrant,
+                modifier = Modifier.padding(top = 8.dp)
+            ) {
+                Text(if (anyPermanentlyDenied) "Open Settings" else "Grant permissions")
             }
         }
     }

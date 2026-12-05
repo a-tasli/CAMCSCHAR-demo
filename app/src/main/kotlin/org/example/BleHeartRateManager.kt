@@ -37,6 +37,14 @@ class BleHeartRateManager(
     private var bluetoothGatt: BluetoothGatt? = null
     private var isScanning = false
 
+    /**
+     * Address of the device we are connecting/connected to. Scan results arrive
+     * batched, so several can be delivered before stopScan() takes effect; this
+     * guard ensures only a single connectGatt() is initiated per target.
+     * Cleared when the connection is torn down (see [closeGatt]).
+     */
+    @Volatile private var targetDeviceAddress: String? = null
+
     companion object {
         private const val TAG = "BleHeartRateManager"
         val HEART_RATE_SERVICE_UUID: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -47,6 +55,8 @@ class BleHeartRateManager(
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult?) {
             result?.device?.let { device ->
+                if (targetDeviceAddress != null) return
+                targetDeviceAddress = device.address
                 Log.d(TAG, "Found HR monitor matching 0x180D")
                 stopScan()
                 connectToDevice(device)
@@ -158,6 +168,9 @@ class BleHeartRateManager(
     }
 
     fun startScan() {
+        // Already connected or mid-connection: nothing to scan for.
+        if (bluetoothGatt != null || targetDeviceAddress != null) return
+
         if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
             _connectionState.value = "Bluetooth is disabled"
             return
@@ -206,6 +219,7 @@ class BleHeartRateManager(
     }
 
     fun closeGatt() {
+        targetDeviceAddress = null
         bluetoothGatt?.let {
             it.close()
             bluetoothGatt = null
