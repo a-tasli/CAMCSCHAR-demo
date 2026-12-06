@@ -17,7 +17,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.TileSourcePolicy
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
@@ -25,24 +26,70 @@ import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
 import java.io.File
 
-private const val OSM_USER_AGENT = "CAMCSCHAR-CampusTour/1.0 (SabanciUniversity-Capstone; Android)"
+internal const val OSM_USER_AGENT = "CAMCSCHAR-CampusTour/1.0 (SabanciUniversity-Capstone; Android)"
 
 /**
- * Configures osmdroid to store its SQLite tile cache inside app-private [Context.getCacheDir]
- * (required on Android 11–15 / Samsung One UI scoped storage where `/sdcard/osmdroid` fails
- * with EACCES) and sets an OpenStreetMap-policy-compliant User-Agent (replacing generic `org.example`).
+ * OpenStreetMap tile source mirroring [org.osmdroid.tileprovider.tilesource.TileSourceFactory.MAPNIK]
+ * EXCEPT omitting [TileSourcePolicy.FLAG_USER_AGENT_NORMALIZED].
+ *
+ * `TileSourceFactory.MAPNIK` sets `FLAG_USER_AGENT_NORMALIZED`, which forces `TileDownloader` in
+ * osmdroid 6.1.18 to send `Configuration.getNormalizedUserAgent()` (`<applicationId>/<versionCode>`,
+ * i.e. `org.example/1`) and completely ignore `Configuration.userAgentValue`. OSM's tile servers
+ * reject generic `org.example` User-Agents with HTTP 403. Omitting that flag lets osmdroid send
+ * [OSM_USER_AGENT] while keeping all OSM usage-policy limits (max 2 concurrent, no bulk/preventive,
+ * meaningful User-Agent required).
+ */
+internal val OSM_TILE_SOURCE = XYTileSource(
+    "Mapnik",
+    0,
+    19,
+    256,
+    ".png",
+    arrayOf("https://tile.openstreetmap.org/"),
+    "© OpenStreetMap contributors",
+    TileSourcePolicy(
+        2,
+        TileSourcePolicy.FLAG_NO_BULK or
+            TileSourcePolicy.FLAG_NO_PREVENTIVE or
+            TileSourcePolicy.FLAG_USER_AGENT_MEANINGFUL
+    )
+)
+
+private val osmConfigLock = Any()
+@Volatile
+private var osmDroidConfigured = false
+
+/**
+ * Configures osmdroid once per process to store its SQLite tile cache inside app-private
+ * [Context.getCacheDir] (required on Android 11–15 / Samsung One UI scoped storage where
+ * `/sdcard/osmdroid` fails with EACCES) and persists [OSM_USER_AGENT].
  */
 fun ensureOsmDroidConfigured(context: Context) {
-    val appCtx = context.applicationContext
-    val prefs = appCtx.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE)
-    val cfg = Configuration.getInstance()
-    cfg.load(appCtx, prefs)
+    if (osmDroidConfigured) return
+    synchronized(osmConfigLock) {
+        if (osmDroidConfigured) return
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE)
+        val cfg = Configuration.getInstance()
 
-    val baseDir = File(appCtx.cacheDir, "osmdroid").apply { if (!exists()) mkdirs() }
-    val tileCacheDir = File(baseDir, "tiles").apply { if (!exists()) mkdirs() }
-    cfg.osmdroidBasePath = baseDir
-    cfg.osmdroidTileCache = tileCacheDir
-    cfg.userAgentValue = OSM_USER_AGENT
+        val baseDir = File(appCtx.cacheDir, "osmdroid").apply { if (!exists()) mkdirs() }
+        val tileCacheDir = File(baseDir, "tiles").apply { if (!exists()) mkdirs() }
+
+        // Pre-seed prefs before cfg.load() so load() never probes unwritable external storage
+        // or computes free-space cache limits against an inaccessible path.
+        prefs.edit()
+            .putString("osmdroid.basePath", baseDir.absolutePath)
+            .putString("osmdroid.cachePath", tileCacheDir.absolutePath)
+            .putString("osmdroid.userAgentValue", OSM_USER_AGENT)
+            .apply()
+
+        cfg.load(appCtx, prefs)
+        cfg.osmdroidBasePath = baseDir
+        cfg.osmdroidTileCache = tileCacheDir
+        cfg.userAgentValue = OSM_USER_AGENT
+        cfg.save(appCtx, prefs)
+        osmDroidConfigured = true
+    }
 }
 
 @Composable
@@ -57,23 +104,21 @@ fun OsmMapPreview(
     isMinimap: Boolean = false
 ) {
     var isDragging by remember { mutableStateOf(false) }
-    var mapViewInstance by remember { mutableStateOf<MapView?>(null) }
+    val mapViewRef = remember { arrayOfNulls<MapView>(1) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner, mapViewInstance) {
-        val mapView = mapViewInstance
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            val mapView = mapViewRef[0] ?: return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView?.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView?.onPause()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView?.onPause()
-            mapView?.onDetach()
         }
     }
 
@@ -88,8 +133,11 @@ fun OsmMapPreview(
                     ensureOsmDroidConfigured(context)
                     val lastResetTrigger = resetTrigger
                     MapView(context).apply {
+                        // Prevent transient Compose/AndroidView window detaches from
+                        // permanently destroying the tile writer and MapViewRepository.
+                        setDestroyMode(false)
                         tag = lastResetTrigger
-                        setTileSource(TileSourceFactory.MAPNIK)
+                        setTileSource(OSM_TILE_SOURCE)
                         setUseDataConnection(true)
                         isTilesScaledToDpi = true
 
@@ -135,10 +183,11 @@ fun OsmMapPreview(
                         }
                         controller.setCenter(centerPt)
                         onResume()
-                        mapViewInstance = this
+                        mapViewRef[0] = this
                     }
                 },
                 update = { mapView ->
+                    if (mapViewRef[0] !== mapView) return@AndroidView
                     var manualMarker = mapView.overlays.find { it is Marker && it.title == "Manual" } as? Marker
                     var userMarker = mapView.overlays.find { it is Marker && it.title == "User" } as? Marker
 
@@ -196,6 +245,13 @@ fun OsmMapPreview(
                         if (userMarker != null) mapView.overlays.remove(userMarker)
                         mapView.invalidate()
                     }
+                },
+                onRelease = { mapView ->
+                    if (mapViewRef[0] === mapView) {
+                        mapViewRef[0] = null
+                    }
+                    mapView.onPause()
+                    mapView.onDetach()
                 }
             )
 
@@ -207,7 +263,7 @@ fun OsmMapPreview(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Surface(
-                        onClick = { mapViewInstance?.controller?.zoomIn() },
+                        onClick = { mapViewRef[0]?.controller?.zoomIn() },
                         modifier = Modifier.size(28.dp),
                         shape = MaterialTheme.shapes.extraSmall,
                         color = Color.White.copy(alpha = 0.8f),
@@ -218,7 +274,7 @@ fun OsmMapPreview(
                         }
                     }
                     Surface(
-                        onClick = { mapViewInstance?.controller?.zoomOut() },
+                        onClick = { mapViewRef[0]?.controller?.zoomOut() },
                         modifier = Modifier.size(28.dp),
                         shape = MaterialTheme.shapes.extraSmall,
                         color = Color.White.copy(alpha = 0.8f),
