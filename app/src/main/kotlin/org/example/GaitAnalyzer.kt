@@ -85,7 +85,7 @@ class GaitAnalyzer(
         const val MAX_VALID_HR_BPM = 220            // physiological plausibility ceiling for PPG readings
         const val RECOVERY_WINDOW_SEC = 20.0        // mental residual muted only on walk->stop tail
         const val MENTAL_RAMP_SEC = 10.0            // ramp-in at end of stop recovery window
-        const val STRAIN_FULL_SCALE_HRR = 0.50      // %HRR scale for 0-100 diagnostic display
+        const val STRAIN_FULL_SCALE_HRR = 1.0       // true 0-100% HRR scale (avoids clipping at 50% HRR)
         const val MENTAL_HR_FULL_SCALE_BPM = 8.0    // 8 bpm residual scale for diagnostic display
     }
 

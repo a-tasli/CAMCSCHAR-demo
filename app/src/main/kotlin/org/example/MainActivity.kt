@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import org.osmdroid.config.Configuration
 
 /** A required runtime permission that is currently not granted. */
 data class PermissionIssue(
@@ -76,7 +75,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         volumeControlStream = AudioManager.STREAM_MUSIC
-        Configuration.getInstance().userAgentValue = packageName
+        ensureOsmDroidConfigured(applicationContext)
 
         sensorManager = GaitSensorManager(this, analyzer)
         bleManager = BleHeartRateManager(this, scanThrottler)

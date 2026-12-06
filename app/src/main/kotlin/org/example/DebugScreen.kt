@@ -524,7 +524,7 @@ fun GaitApp(
                         String.format(
                             Locale.US,
                             "%.0f%% / %+.1f bpm",
-                            (features?.physicalStrainScore ?: 0.0) * 0.5,
+                            (features?.hrrFraction ?: 0.0) * 100.0,
                             features?.mentalHrBpm ?: 0.0
                         )
                     )

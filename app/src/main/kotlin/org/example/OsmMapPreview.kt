@@ -1,5 +1,6 @@
 package org.example
 
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -9,14 +10,40 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
+import java.io.File
+
+private const val OSM_USER_AGENT = "CAMCSCHAR-CampusTour/1.0 (SabanciUniversity-Capstone; Android)"
+
+/**
+ * Configures osmdroid to store its SQLite tile cache inside app-private [Context.getCacheDir]
+ * (required on Android 11–15 / Samsung One UI scoped storage where `/sdcard/osmdroid` fails
+ * with EACCES) and sets an OpenStreetMap-policy-compliant User-Agent (replacing generic `org.example`).
+ */
+fun ensureOsmDroidConfigured(context: Context) {
+    val appCtx = context.applicationContext
+    val prefs = appCtx.getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE)
+    val cfg = Configuration.getInstance()
+    cfg.load(appCtx, prefs)
+
+    val baseDir = File(appCtx.cacheDir, "osmdroid").apply { if (!exists()) mkdirs() }
+    val tileCacheDir = File(baseDir, "tiles").apply { if (!exists()) mkdirs() }
+    cfg.osmdroidBasePath = baseDir
+    cfg.osmdroidTileCache = tileCacheDir
+    cfg.userAgentValue = OSM_USER_AGENT
+}
 
 @Composable
 fun OsmMapPreview(
@@ -31,6 +58,24 @@ fun OsmMapPreview(
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var mapViewInstance by remember { mutableStateOf<MapView?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, mapViewInstance) {
+        val mapView = mapViewInstance
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mapView?.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView?.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView?.onPause()
+            mapView?.onDetach()
+        }
+    }
 
     Card(
         modifier = modifier,
@@ -40,9 +85,13 @@ fun OsmMapPreview(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
+                    ensureOsmDroidConfigured(context)
                     val lastResetTrigger = resetTrigger
                     MapView(context).apply {
                         tag = lastResetTrigger
+                        setTileSource(TileSourceFactory.MAPNIK)
+                        setUseDataConnection(true)
+                        isTilesScaledToDpi = true
 
                         setOnTouchListener { v, event ->
                             when (event.action) {
@@ -85,6 +134,7 @@ fun OsmMapPreview(
                             GeoPoint(40.892, 29.377)
                         }
                         controller.setCenter(centerPt)
+                        onResume()
                         mapViewInstance = this
                     }
                 },

@@ -181,7 +181,7 @@ While the participant is seated quietly on `CalibrationScreen`, researchers moni
 
 ```
 hrrFraction = (hrSmoothed − restingHr) / max(HRmax − restingHr, 1.0)
-strainScore = clamp(hrrFraction / 0.50 × 100, 0, 100)      // logged 0–100 diagnostic
+strainScore = clamp(hrrFraction × 100, 0, 100)             // logged 0–100% HRR diagnostic (unclipped above 50%)
 ```
 
 For live cognitive-load reserve adjustment, `%HRR` applies an **ACSM Moderate (40%) → Vigorous (60%) piecewise hinge** capped at `+1.50σ`:
