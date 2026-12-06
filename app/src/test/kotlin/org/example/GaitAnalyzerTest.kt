@@ -293,4 +293,32 @@ class GaitAnalyzerTest {
         assertEquals(0.0, stoppedFeat.mentalHrScore, 1e-6)
         assertEquals(0.0, stoppedFeat.gaitZScore, 1e-6, "Stopped state should keep gait departure neutral")
     }
+
+    @Test
+    fun testDrainRecentRawStepTimestampsAndRrIntervals() {
+        val analyzer = GaitAnalyzer()
+        analyzer.addStep(1_000_000_000L)
+        analyzer.addStep(1_520_000_000L)
+        analyzer.addRRIntervals(listOf(800, 810, 120)) // 120ms rejected by filter, still captured in raw log
+
+        assertEquals(listOf(1_000_000_000L, 1_520_000_000L), analyzer.drainRecentStepTimestamps())
+        assertTrue(analyzer.drainRecentStepTimestamps().isEmpty(), "Second drain should be empty")
+
+        assertEquals(listOf(800, 810, 120), analyzer.drainRecentRawRrIntervals())
+        assertTrue(analyzer.drainRecentRawRrIntervals().isEmpty(), "Second RR drain should be empty")
+
+        val tmpDir = kotlin.io.path.createTempDirectory("downloads_test").toFile()
+        try {
+            val first = DownloadsExporter.uniqueNonOverwritingFile(tmpDir, "run.json")
+            assertEquals("run.json", first.name)
+            first.writeText("{}")
+            val second = DownloadsExporter.uniqueNonOverwritingFile(tmpDir, "run.json")
+            assertEquals("run_1.json", second.name)
+            second.writeText("{}")
+            val third = DownloadsExporter.uniqueNonOverwritingFile(tmpDir, "run.json")
+            assertEquals("run_2.json", third.name)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

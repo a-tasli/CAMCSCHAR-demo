@@ -1,7 +1,6 @@
 package org.example
 
 import android.content.Context
-import android.os.Environment
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,37 +32,11 @@ class RetentionSurveyManager(
     ): SaveAndUploadResult = withContext(Dispatchers.IO) {
         try {
             val surveyObject = result.toJsonObject(metadata, answers)
-            val surveyJsonString = surveyObject.toString(2)
-
             val safeParticipantId = metadata.participantId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-
-            // 1. Save standalone survey file
-            val surveyFilename = "survey_${safeParticipantId}_${timestamp}.json"
             val appDir = context.getExternalFilesDir(null)
-            val surveyFile = File(appDir, surveyFilename)
-            FileWriter(surveyFile, false).use { writer ->
-                writer.write(surveyJsonString)
-                writer.flush()
-            }
-            Log.d("RetentionSurveyManager", "Survey saved locally to: ${surveyFile.absolutePath}")
 
-            // Save survey to public Downloads
-            try {
-                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (downloadsDir != null && downloadsDir.exists()) {
-                    val publicSurveyFile = File(downloadsDir, surveyFilename)
-                    FileWriter(publicSurveyFile, false).use { writer ->
-                        writer.write(surveyJsonString)
-                        writer.flush()
-                    }
-                    Log.d("RetentionSurveyManager", "Survey saved to Downloads: ${publicSurveyFile.absolutePath}")
-                }
-            } catch (e: Exception) {
-                Log.w("RetentionSurveyManager", "Could not save survey to Downloads: ${e.message}")
-            }
-
-            // 2. Fetch recorded tour experiment data and combine
+            // 1. Fetch recorded tour + calibration telemetry and combine with survey into one unified file
             val experimentData: JSONArray = experimentDataManager?.getRecordedDataArray() ?: JSONArray()
             val unifiedObject = JSONObject().apply {
                 put("participant_id", metadata.participantId)
@@ -75,34 +48,25 @@ class RetentionSurveyManager(
             }
             val unifiedJsonString = unifiedObject.toString(2)
 
-            // Save unified experiment file locally
+            // Save unified experiment file locally in app-private storage
             val unifiedFilename = "experiment_unified_${safeParticipantId}_${timestamp}.json"
             val unifiedFile = File(appDir, unifiedFilename)
             FileWriter(unifiedFile, false).use { writer ->
                 writer.write(unifiedJsonString)
                 writer.flush()
             }
-            Log.d("RetentionSurveyManager", "Unified experiment file saved to: ${unifiedFile.absolutePath}")
+            Log.d("RetentionSurveyManager", "Unified experiment file saved locally to: ${unifiedFile.absolutePath}")
 
             // Update experimentDataManager's file with unified data
             experimentDataManager?.updateWithUnifiedData(unifiedJsonString)
 
-            // Save unified experiment file to public Downloads
-            try {
-                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (downloadsDir != null && downloadsDir.exists()) {
-                    val publicUnifiedFile = File(downloadsDir, unifiedFilename)
-                    FileWriter(publicUnifiedFile, false).use { writer ->
-                        writer.write(unifiedJsonString)
-                        writer.flush()
-                    }
-                    Log.d("RetentionSurveyManager", "Unified experiment file saved to Downloads: ${publicUnifiedFile.absolutePath}")
-                }
-            } catch (e: Exception) {
-                Log.w("RetentionSurveyManager", "Could not save unified data to Downloads: ${e.message}")
+            // Save ONLY the unified file to public Downloads/CAMCSCHAR (MediaStore on Android 10+, no overwrite)
+            val savedPublic = DownloadsExporter.saveJsonToDownloads(context, unifiedFilename, unifiedJsonString)
+            if (!savedPublic) {
+                Log.w("RetentionSurveyManager", "Could not export unified file to Downloads/${DownloadsExporter.SUBFOLDER}")
             }
 
-            // 3. Perform JSON upload now that survey is complete!
+            // 2. Perform JSON upload now that survey is complete
             var uploadSuccess = false
             var uploadMsg = "No server configured"
             if (!serverUrl.isNullOrBlank()) {

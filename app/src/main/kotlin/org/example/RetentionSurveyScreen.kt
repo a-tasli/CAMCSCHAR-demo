@@ -39,6 +39,7 @@ fun RetentionSurveyScreen(
     initialIsAutoMode: Boolean,
     serverUrl: String,
     dataManager: ExperimentDataManager? = null,
+    prefillTestData: Boolean = false,
     onSurveySubmitted: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -51,7 +52,7 @@ fun RetentionSurveyScreen(
     val questionTimings = remember { mutableStateMapOf<Int, QuestionTiming>() }
 
     // Metadata state
-    var participantId by remember { mutableStateOf("P-01") }
+    var participantId by remember { mutableStateOf(if (prefillTestData) "TEST" else "P-01") }
     var selectedCondition by remember {
         mutableStateOf(if (initialIsAutoMode) Condition.EXPERIMENTAL else Condition.CONTROL)
     }
@@ -59,17 +60,25 @@ fun RetentionSurveyScreen(
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
     }
 
-    // NASA-TLX state (0-100 in steps of 5, unanswered by default)
-    val nasaTlxScores = remember {
+    // NASA-TLX state (0-100 in steps of 5; unanswered by default, or 50 when debug test-skip is active)
+    val nasaTlxScores = remember(prefillTestData) {
         mutableStateMapOf<String, Int?>().apply {
             SurveyDefinitions.nasaTlxDimensions.forEach { dim ->
-                put(dim.id, null)
+                put(dim.id, if (prefillTestData) 50 else null)
             }
         }
     }
 
     // Retention Quiz answers: map of Question ID -> selected key ("A", "B", "C", "D", "E")
-    val quizAnswers = remember { mutableStateMapOf<Int, String>() }
+    val quizAnswers = remember(prefillTestData) {
+        mutableStateMapOf<Int, String>().apply {
+            if (prefillTestData) {
+                SurveyDefinitions.retentionQuestions.forEach { q ->
+                    put(q.id, "E")
+                }
+            }
+        }
+    }
 
     // Submission states
     var isSubmitting by remember { mutableStateOf(false) }

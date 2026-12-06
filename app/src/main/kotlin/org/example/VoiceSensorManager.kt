@@ -26,6 +26,14 @@ data class AcousticFrameMetrics(
     val voiceToNoiseRatio: Double
 )
 
+/** Per-second Silero VAD scalar summary (zero audio stored) for exact offline window replay. */
+data class VadWindowStats(
+    val speechChunks: Int,
+    val totalChunks: Int,
+    val meanProb: Double?,
+    val maxProb: Double?
+)
+
 /**
  * Pure-Kotlin acoustic frame analyzer shared by both the non-speech ambient floor
  * estimator and the legacy spectral heuristic fallback.
@@ -211,6 +219,25 @@ class VoiceSensorManager(private val context: Context) {
     private val _speechDutyCycle10s = MutableStateFlow(0f)
     val speechDutyCycle10s: StateFlow<Float> = _speechDutyCycle10s.asStateFlow()
 
+    // Per-second scalar VAD accumulators drained by the 1 Hz telemetry loop
+    private val vadStatsLock = Any()
+    private var vadWindowTotalChunks = 0
+    private var vadWindowSpeechChunks = 0
+    private var vadWindowProbSum = 0.0
+    private var vadWindowProbMax = -1.0
+
+    fun drainVadWindowStats(): VadWindowStats = synchronized(vadStatsLock) {
+        val total = vadWindowTotalChunks
+        val speech = vadWindowSpeechChunks
+        val meanP = if (total > 0) vadWindowProbSum / total else null
+        val maxP = if (total > 0 && vadWindowProbMax >= 0.0) vadWindowProbMax else null
+        vadWindowTotalChunks = 0
+        vadWindowSpeechChunks = 0
+        vadWindowProbSum = 0.0
+        vadWindowProbMax = -1.0
+        VadWindowStats(speechChunks = speech, totalChunks = total, meanProb = meanP, maxProb = maxP)
+    }
+
     private val sampleRate = 16000
 
     /** Silero v5 16 kHz requires exactly 512-sample (32 ms) chunks. */
@@ -339,7 +366,17 @@ class VoiceSensorManager(private val context: Context) {
             if (readSize > 0) {
                 val nowMs = System.currentTimeMillis()
                 val metrics = AcousticFrameAnalyzer.computeMetrics(buffer, readSize, sampleRate, chunkSamples)
-                val isSpeech = analyzeChunk(buffer, readSize, floatChunk, metrics)
+                val speechProb = analyzeChunkProbability(buffer, readSize, floatChunk, metrics)
+                val isSpeech = speechProb > SPEECH_PROB_THRESHOLD
+
+                synchronized(vadStatsLock) {
+                    vadWindowTotalChunks++
+                    if (isSpeech) vadWindowSpeechChunks++
+                    vadWindowProbSum += speechProb.toDouble()
+                    if (speechProb.toDouble() > vadWindowProbMax) {
+                        vadWindowProbMax = speechProb.toDouble()
+                    }
+                }
 
                 speechHistory[historyIndex] = isSpeech
                 historyIndex = (historyIndex + 1) % historySize
@@ -392,23 +429,23 @@ class VoiceSensorManager(private val context: Context) {
         }
     }
 
-    private fun analyzeChunk(
+    private fun analyzeChunkProbability(
         buffer: ShortArray,
         readSize: Int,
         floatChunk: FloatArray,
         metrics: AcousticFrameMetrics
-    ): Boolean {
-        if (!modelLoaded) return analyzeChunkHeuristic(metrics)
+    ): Float {
+        if (!modelLoaded) return if (analyzeChunkHeuristic(metrics)) 1.0f else 0.0f
 
         for (i in floatChunk.indices) {
             floatChunk[i] = (if (i < readSize) buffer[i] else 0) / 32768.0f
         }
         return try {
-            runVad(floatChunk) > SPEECH_PROB_THRESHOLD
+            runVad(floatChunk)
         } catch (e: Throwable) { // includes native errors: degrade to the heuristic
             Log.e(TAG, "Silero VAD inference failed; falling back to heuristic", e)
             modelLoaded = false
-            analyzeChunkHeuristic(metrics)
+            if (analyzeChunkHeuristic(metrics)) 1.0f else 0.0f
         }
     }
 

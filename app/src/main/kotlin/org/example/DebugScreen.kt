@@ -40,7 +40,8 @@ fun GaitApp(
     onServerUrlChange: (String) -> Unit = {},
     onUploadClicked: () -> Unit = {},
     onSaveToDownloadsClicked: () -> Unit = {},
-    onOpenSurvey: () -> Unit = {}
+    onOpenSurvey: () -> Unit = {},
+    onOpenPrefilledTestSurvey: () -> Unit = {}
 ) {
     val hrValue by bleManager.heartRate.collectAsState()
     val bleState by bleManager.connectionState.collectAsState()
@@ -340,6 +341,13 @@ fun GaitApp(
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A1B9A))
                     ) {
                         Text("Open Retention Survey (Debug View)")
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenPrefilledTestSurvey,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open Survey (Prefill Test: TLX=50, Quiz=E)")
                     }
                 }
             }

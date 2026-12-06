@@ -324,6 +324,7 @@ fun MainAppScreen(
     }
     val coroutineScope = rememberCoroutineScope()
     var showSurvey by remember { mutableStateOf(false) }
+    var prefillTestSurvey by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         tourManager.tourFinishedEvent.collect {
@@ -335,6 +336,7 @@ fun MainAppScreen(
             } catch (e: Exception) {
                 e.printStackTrace()
             }
+            prefillTestSurvey = false
             showSurvey = true
         }
     }
@@ -388,10 +390,19 @@ fun MainAppScreen(
         }
     }
 
-    LaunchedEffect(isPlaying, isTourActive) {
-        if ((isPlaying || isTourActive) && !dataManager.isRecording) {
-            analyzer.resetLoadController()
+    // Start O(1) NDJSON recording as soon as calibration OR the tour begins so the 60s
+    // calibration walk is logged alongside the tour for exact offline baseline replay.
+    val isCalibrating = calibrationState.phase == CalibrationPhase.CALIBRATING
+    LaunchedEffect(isCalibrating, isPlaying, isTourActive) {
+        if ((isCalibrating || isPlaying || isTourActive) && !dataManager.isRecording) {
             dataManager.startRecording()
+        }
+    }
+
+    // Reset EWMA/hysteresis once when the actual tour starts (preserving locked baseline & restingHr).
+    LaunchedEffect(isTourActive) {
+        if (isTourActive) {
+            analyzer.resetLoadController()
         }
     }
     val bleHeartRate by bleManager.heartRate.collectAsState()
@@ -414,8 +425,10 @@ fun MainAppScreen(
                 val currentHr = bleManager.heartRate.value
                 val speaking = voiceManager.isSpeaking.value
                 val speechDuty10s = voiceManager.speechDutyCycle10s.value
-                val curLat = if (tourManager.isManualGpsMode.value) tourManager.manualLocationLat.value else locationSensorManager.location.value?.latitude
-                val curLon = if (tourManager.isManualGpsMode.value) tourManager.manualLocationLon.value else locationSensorManager.location.value?.longitude
+                val liveLoc = locationSensorManager.location.value
+                val isManualGps = tourManager.isManualGpsMode.value
+                val curLat = if (isManualGps) tourManager.manualLocationLat.value else liveLoc?.latitude
+                val curLon = if (isManualGps) tourManager.manualLocationLon.value else liveLoc?.longitude
 
                 // Re-verify POI geofence membership at 1 Hz once calibrated so standing inside
                 // a POI after a brief GPS flicker or post-calibration transition always selects it.
@@ -432,6 +445,15 @@ fun MainAppScreen(
                 val ambientSnapshot = ambientScanManager.snapshot.value
 
                 val computedFeatures = analyzer.analyze(currentHr, speaking, speechDuty10s)
+                val recentStepTimestamps = analyzer.drainRecentStepTimestamps()
+                val recentRawRrIntervals = analyzer.drainRecentRawRrIntervals()
+                val vadWindowStats = voiceManager.drainVadWindowStats()
+                val sessionPhase = when {
+                    analyzer.calibrationState.value.phase == CalibrationPhase.CALIBRATING -> "calibration"
+                    tourManager.isTourActive.value || tourManager.isPlaying.value -> "tour"
+                    else -> "pre_tour"
+                }
+
                 val effectiveLevel = if (tourManager.isManualLoadMode.value) {
                     tourManager.manualLoadLevel.value
                 } else {
@@ -478,7 +500,15 @@ fun MainAppScreen(
                     baselineSigmaStepCvPct = computedFeatures?.baselineSigmaStepCvPct ?: 0.5,
                     restingHrBpm = computedFeatures?.restingHrBpm ?: analyzer.currentRestingHr,
                     activeScriptPoi = tourManager.currentLocation.value,
-                    pilotRunTag = pilotRunTag
+                    pilotRunTag = pilotRunTag,
+                    sessionPhase = sessionPhase,
+                    recentStepTimestampsNs = recentStepTimestamps,
+                    recentRawRrIntervalsMs = recentRawRrIntervals,
+                    vadWindowStats = vadWindowStats,
+                    gpsAccuracyMeters = if (!isManualGps && liveLoc?.hasAccuracy() == true) liveLoc.accuracy else null,
+                    gpsProvider = if (isManualGps) "manual" else liveLoc?.provider,
+                    gpsSpeedMps = if (!isManualGps && liveLoc?.hasSpeed() == true) liveLoc.speed else null,
+                    gpsAltitudeMeters = if (!isManualGps && liveLoc?.hasAltitude() == true) liveLoc.altitude else null
                 )
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -492,13 +522,18 @@ fun MainAppScreen(
             initialIsAutoMode = isAutoMode,
             serverUrl = serverUrl,
             dataManager = dataManager,
+            prefillTestData = prefillTestSurvey,
             onSurveySubmitted = {
                 showSurvey = false
+                prefillTestSurvey = false
                 analyzer.resetSession()
                 tourManager.resetAppState()
                 dataManager.resetState()
             },
-            onDismiss = { showSurvey = false }
+            onDismiss = {
+                showSurvey = false
+                prefillTestSurvey = false
+            }
         )
     } else {
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
@@ -549,7 +584,10 @@ fun MainAppScreen(
                             isManualGpsMode = isManualGpsMode,
                             manualLat = manualLat,
                             manualLon = manualLon,
-                            onOpenSurvey = { showSurvey = true }
+                            onOpenSurvey = {
+                                prefillTestSurvey = false
+                                showSurvey = true
+                            }
                         )
                     }
                 }
@@ -584,10 +622,21 @@ fun MainAppScreen(
                     onSaveToDownloadsClicked = {
                         coroutineScope.launch {
                             val success = dataManager.saveLatestToDownloads()
-                            Toast.makeText(context, if (success) "Saved to Downloads" else "Save failed", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                if (success) "Saved to Downloads/${DownloadsExporter.SUBFOLDER}" else "Save failed",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     },
-                    onOpenSurvey = { showSurvey = true }
+                    onOpenSurvey = {
+                        prefillTestSurvey = false
+                        showSurvey = true
+                    },
+                    onOpenPrefilledTestSurvey = {
+                        prefillTestSurvey = true
+                        showSurvey = true
+                    }
                 )
             }
         }

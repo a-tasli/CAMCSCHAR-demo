@@ -51,6 +51,10 @@ class GaitAnalyzer(
     private val stepTimestamps = mutableListOf<Long>()
     private val maxStepsToKeep = 20
 
+    // Per-tick raw event queues drained at 1 Hz by ExperimentDataManager for exact offline replay (zero PII).
+    private val pendingStepTimestamps = mutableListOf<Long>()
+    private val pendingRawRrIntervals = mutableListOf<Int>()
+
     private val rrData = mutableListOf<Int>()
     private val rrWindowSize = 60 // Roughly 60 seconds of data
 
@@ -128,6 +132,8 @@ class GaitAnalyzer(
     @Synchronized
     fun resetSession() {
         stepTimestamps.clear()
+        pendingStepTimestamps.clear()
+        pendingRawRrIntervals.clear()
         rrData.clear()
         restingHr = restingHrSeed
         hrSmoothed = null
@@ -140,8 +146,30 @@ class GaitAnalyzer(
         _calibrationState.value = baselineCalibrator.snapshot()
     }
 
+    /** Drains raw hardware step timestamps (ns) received since the previous 1 Hz telemetry tick. */
+    @Synchronized
+    fun drainRecentStepTimestamps(): List<Long> {
+        if (pendingStepTimestamps.isEmpty()) return emptyList()
+        val copy = pendingStepTimestamps.toList()
+        pendingStepTimestamps.clear()
+        return copy
+    }
+
+    /** Drains raw BLE RR intervals (ms, pre-artifact-filter) received since the previous 1 Hz tick. */
+    @Synchronized
+    fun drainRecentRawRrIntervals(): List<Int> {
+        if (pendingRawRrIntervals.isEmpty()) return emptyList()
+        val copy = pendingRawRrIntervals.toList()
+        pendingRawRrIntervals.clear()
+        return copy
+    }
+
     @Synchronized
     fun addStep(timestampNanos: Long) {
+        pendingStepTimestamps.add(timestampNanos)
+        if (pendingStepTimestamps.size > 64) {
+            pendingStepTimestamps.removeAt(0)
+        }
         val prev = stepTimestamps.lastOrNull()
         if (prev != null && (timestampNanos - prev) / 1_000_000_000.0 >= config.stopTimeoutSec) {
             // Flush stale steps from a prior walking bout after a >=4s stop
@@ -156,6 +184,10 @@ class GaitAnalyzer(
     @Synchronized
     fun addRRIntervals(intervals: List<Int>) {
         for (rr in intervals) {
+            pendingRawRrIntervals.add(rr)
+            if (pendingRawRrIntervals.size > 64) {
+                pendingRawRrIntervals.removeAt(0)
+            }
             // Artifact rejection: RR intervals must be physiologically plausible (ms),
             // and successive intervals may not jump by more than 30% (missed/extra beat).
             if (rr < 300.0 || rr > 2000.0) continue

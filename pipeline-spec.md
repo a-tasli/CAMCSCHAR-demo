@@ -334,19 +334,23 @@ recap), **no adaptation**; GPS geofencing still triggers POI content.
 ## 8. Data recording (`ExperimentDataManager`)
 
 A sample is written when the discrete state hash changes (event, `trigger: "event"`) or at least
-1 s has elapsed (`trigger: "periodic"`). State hash covers `poi, activeScriptPoi, loadLevel,
+1 s has elapsed (`trigger: "periodic"`). State hash covers `sessionPhase, poi, activeScriptPoi, loadLevel,
 isAutoMode, isDetailed, isLargeImageMode, isSpeaking, scriptLine,
-ttsSpeed, interLineDelay, isCheckpointActive, presentationMode, baselineCalibrated, pilotRunTag` (excluding continuous `combinedLoadIndex` so periodic 1 Hz ticks do not rewrite the file every second).
-File: `experiment_<timestamp>.json` in app-external storage; flushed every 5 samples and
-on every state change.
+ttsSpeed, interLineDelay, isCheckpointActive, presentationMode, baselineCalibrated, pilotRunTag` (excluding continuous `combinedLoadIndex`).
+Recording starts as soon as calibration or the tour begins and appends each tick in **`O(1)`** to a crash-safe `.ndjson` stream (`experiment_<timestamp>.ndjson`) in app-external storage, materializing standard `.json` on stop/export. Upon survey submission, **only the unified file** (`experiment_unified_<participantId>_<timestamp>.json`) is exported to public **`Downloads/CAMCSCHAR/`** via `MediaStore.Downloads` on Android 10+ (zero permissions, never overwrites).
 
 **JSON schema per sample:**
 
 | Field | Source |
 |---|---|
 | `timestamp` | wall clock (`yyyy-MM-dd'T'HH:mm:ss.SSSZ`) |
+| `session_phase` | `calibration` \| `pre_tour` \| `tour` |
 | `hr` | armband HR (bpm), `null` before first contact |
 | `hrv_rmssd` | RMSSD of the filtered RR window (ms) — **logged, not scored** |
+| `rr_intervals_ms` | raw BLE RR intervals (ms, pre-artifact-filter) received since previous tick |
+| `step_timestamps_ns` | raw `TYPE_STEP_DETECTOR` timestamps (ns) received since previous tick |
+| `vad_speech_chunks_1s`, `vad_total_chunks_1s`, `vad_prob_mean_1s`, `vad_prob_max_1s` | per-second Silero VAD scalar summary (zero audio stored) |
+| `gps_accuracy_m`, `gps_provider`, `gps_speed_mps`, `gps_altitude_m` | GPS fix metadata & kinematics |
 | `step_variance` | `strideTimeVar` — stride-time SD (ms; key preserved for visualizer) |
 | `step_time_ms` | derived mean step time (`avgStrideTime / 2`, ms) |
 | `stride_time_ms` | mean inlier same-foot stride interval `t[i] − t[i−2]` (ms) |
