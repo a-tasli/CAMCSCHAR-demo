@@ -107,7 +107,7 @@ object PoiRepository {
             pois.clear()
             pois.addAll(listOf(
                 POI(1, "amphitheatre", 40.89320979780269, 29.379169091952324, 80.0),
-                POI(2, "lake_memorial", 40.892876775980646, 29.375505980922984, 60.0),
+                POI(2, "lake_memorial", 40.892876775980646, 29.375505980922984, 80.0),
                 POI(3, "tosun_terzioglu_garden", 40.890581851850961, 29.377186219901855, 80.0)
             ))
         }

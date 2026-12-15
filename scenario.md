@@ -141,7 +141,7 @@ Both conditions use identical GPS geofence triggers, POI arrival earcons (900 ms
 
 ### Segment 2: Lake Memorial — Conversational Dual-Task
 
-* **Geofence:** 40.89288° N, 29.37551° E (radius: 60 m).
+* **Geofence:** 40.89288° N, 29.37551° E (radius: 80 m).
 
 
 * **Terrain and Task:** Level paved path along the campus lake. Across the active narration window, the researcher delivers **5 standardized open-ended prompts** spaced evenly every ~15–20 s (stopping once the script ends), covering everyday non-tour topics (commute, favorite campus meal, weekend plans, weather, study habits) requiring 1–2 sentence spoken answers.

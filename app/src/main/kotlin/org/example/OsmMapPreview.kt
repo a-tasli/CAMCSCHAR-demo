@@ -206,6 +206,7 @@ fun OsmMapPreview(
                             manualMarker.title = "Manual"
                             manualMarker.isDraggable = true
                             manualMarker.icon = ContextCompat.getDrawable(mapView.context, android.R.drawable.ic_menu_edit)
+                            manualMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             manualMarker.setOnMarkerDragListener(object : Marker.OnMarkerDragListener {
                                 override fun onMarkerDragStart(marker: Marker) {
                                     isDragging = true
@@ -236,6 +237,7 @@ fun OsmMapPreview(
                             userMarker = Marker(mapView)
                             userMarker.title = "User"
                             userMarker.icon = ContextCompat.getDrawable(mapView.context, android.R.drawable.ic_menu_mylocation)
+                            userMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             mapView.overlays.add(userMarker)
                         }
                         userMarker.position = userPt
