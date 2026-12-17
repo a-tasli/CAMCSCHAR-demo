@@ -583,6 +583,8 @@ fun MainAppScreen(
                             isManualGpsMode = isManualGpsMode,
                             manualLat = manualLat,
                             manualLon = manualLon,
+                            calibrationState = calibrationState,
+                            onResetCalibration = { analyzer.resetCalibration() },
                             onOpenSurvey = {
                                 prefillTestSurvey = false
                                 showSurvey = true

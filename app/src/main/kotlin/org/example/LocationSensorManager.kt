@@ -17,33 +17,21 @@ class LocationSensorManager(private val context: Context) : LocationListener {
     private val _location = MutableStateFlow<Location?>(null)
     val location: StateFlow<Location?> = _location.asStateFlow()
 
-    /** Timestamp (ms) of the last GPS_PROVIDER fix, used to suppress coarser NETWORK_PROVIDER jumps. */
-    private var lastGpsFixMs: Long = 0L
-
     @SuppressLint("MissingPermission")
     fun start() {
         try {
             val isGpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
-            val isNetworkEnabled = locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
 
-            // Seed immediately from last known GPS (or network) fix so standing inside a POI selects right away
-            if (_location.value == null) {
-                val lastGps = if (isGpsEnabled) locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER) else null
-                val lastNet = if (isNetworkEnabled) locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) else null
-                val seed = lastGps ?: lastNet
-                if (seed != null) {
-                    _location.value = seed
+            // Seed immediately from last known GPS fix so standing inside a POI selects right away.
+            // NETWORK_PROVIDER is intentionally never used: coarse triangulation fixes (50-150 m)
+            // can prematurely trigger POI geofences during brief GPS shadows.
+            if (_location.value == null && isGpsEnabled) {
+                val lastGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                if (lastGps != null) {
+                    _location.value = lastGps
                 }
             }
 
-            if (isNetworkEnabled) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    2000L,
-                    0f,
-                    this
-                )
-            }
             if (isGpsEnabled) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
@@ -62,22 +50,7 @@ class LocationSensorManager(private val context: Context) : LocationListener {
     }
 
     override fun onLocationChanged(loc: Location) {
-        val nowMs = System.currentTimeMillis()
-        if (loc.provider == LocationManager.GPS_PROVIDER) {
-            lastGpsFixMs = nowMs
-            _location.value = loc
-            return
-        }
-
-        // Ignore coarser network-triangulation updates while fresh GPS fixes are arriving,
-        // preventing sudden 50-150m jumps outside/inside POI geofences.
-        if (lastGpsFixMs > 0L && nowMs - lastGpsFixMs < 15_000L) {
-            return
-        }
-        val prev = _location.value
-        if (prev != null && prev.hasAccuracy() && loc.hasAccuracy() && loc.accuracy > prev.accuracy * 2.5f &&
-            (loc.time - prev.time) < 30_000L
-        ) {
+        if (loc.provider != LocationManager.GPS_PROVIDER) {
             return
         }
         _location.value = loc

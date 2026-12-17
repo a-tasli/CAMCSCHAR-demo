@@ -321,4 +321,32 @@ class GaitAnalyzerTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testNoisyBaselineWarningThresholds() {
+        fun snap(cv: Double, sigma: Double, phase: CalibrationPhase = CalibrationPhase.LOCKED) =
+            BaselineSnapshot(
+                stepTimeMs = 500.0,
+                stepCvPct = cv,
+                sigmaStepCvPct = sigma,
+                phase = phase,
+                collectedTicks = 60,
+                targetTicks = 60
+            )
+
+        // Clean locked calibrations (including Dec 14 Ada baseline & Alara runs) must not warn
+        assertFalse(snap(2.13, 0.59).hasNoisyBaselineWarning)
+        assertFalse(snap(3.44, 0.40).hasNoisyBaselineWarning)
+        assertFalse(snap(4.50, 1.50).hasNoisyBaselineWarning, "Exact boundary values should not warn")
+
+        // Exceeding CV0 > 4.5% or sigma > 1.5% on a locked calibration must warn
+        assertTrue(snap(4.51, 0.50).hasNoisyBaselineWarning)
+        assertTrue(snap(2.50, 1.51).hasNoisyBaselineWarning)
+        assertTrue(snap(5.79, 2.13).hasNoisyBaselineWarning)
+
+        // Non-locked phases must never show the locked noisy-baseline warning
+        assertFalse(snap(6.0, 2.5, CalibrationPhase.IDLE).hasNoisyBaselineWarning)
+        assertFalse(snap(6.0, 2.5, CalibrationPhase.CALIBRATING).hasNoisyBaselineWarning)
+        assertFalse(snap(6.0, 2.5, CalibrationPhase.NORMATIVE_BYPASS).hasNoisyBaselineWarning)
+    }
 }

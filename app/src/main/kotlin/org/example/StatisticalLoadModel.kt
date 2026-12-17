@@ -24,12 +24,27 @@ data class BaselineSnapshot(
     val isPersonallyCalibrated: Boolean
         get() = phase == CalibrationPhase.LOCKED
 
+    /**
+     * Flags a locked personal calibration whose stride CV median or dispersion is abnormally high
+     * (e.g., from pauses, turns, or phone handling during the 60 s calibration walk), which can
+     * desensitize the gait load channel for the rest of the tour. Advisory only — does not alter
+     * any model parameters.
+     */
+    val hasNoisyBaselineWarning: Boolean
+        get() = phase == CalibrationPhase.LOCKED &&
+            (stepCvPct > NOISY_BASELINE_CV_THRESHOLD_PCT || sigmaStepCvPct > NOISY_BASELINE_SIGMA_THRESHOLD_PCT)
+
     val progress: Float
         get() = when (phase) {
             CalibrationPhase.LOCKED, CalibrationPhase.NORMATIVE_BYPASS -> 1f
             CalibrationPhase.IDLE -> 0f
             CalibrationPhase.CALIBRATING -> (collectedTicks.toFloat() / targetTicks.coerceAtLeast(1)).coerceIn(0f, 1f)
         }
+
+    companion object {
+        const val NOISY_BASELINE_CV_THRESHOLD_PCT = 4.5
+        const val NOISY_BASELINE_SIGMA_THRESHOLD_PCT = 1.5
+    }
 }
 
 /**

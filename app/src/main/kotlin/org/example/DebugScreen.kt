@@ -501,6 +501,27 @@ fun GaitApp(
                         )
                     }
                     ParameterRow("Baseline State", calLabel)
+                    if (calibrationState.hasNoisyBaselineWarning) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFFFFF3E0),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Warning: noisy gait baseline (CV₀=%.2f%% ± %.2f%%; thresholds >4.5%% or >1.5%%). High baseline variability can mute gait load detection — re-calibrate with a smooth 60 s walk.",
+                                    calibrationState.stepCvPct,
+                                    calibrationState.sigmaStepCvPct
+                                ),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFBF360C),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
                     ParameterRow(
                         "EWMA Score / Reserve",
                         String.format(

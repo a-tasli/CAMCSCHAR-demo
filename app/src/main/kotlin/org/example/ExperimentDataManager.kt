@@ -90,7 +90,15 @@ object DownloadsExporter {
     }
 }
 
-class ExperimentDataManager(private val context: Context) {
+class ExperimentDataManager(
+    private val context: Context,
+    private val internalBackupDirProvider: () -> File = { File(context.filesDir, INTERNAL_BACKUP_SUBFOLDER) }
+) {
+    companion object {
+        const val INTERNAL_BACKUP_SUBFOLDER = "experiment_backups"
+    }
+
+    private val bufferLock = Any()
     private var dataArray = JSONArray()
     private var lastRecordedStateHash: Int = 0
     private var lastRecordTime: Long = 0
@@ -99,12 +107,52 @@ class ExperimentDataManager(private val context: Context) {
     private var currentFile: File? = null
     private var currentNdjsonFile: File? = null
     private var ndjsonWriter: BufferedWriter? = null
+    @Volatile
     var isRecording = false
         private set
 
+    /**
+     * Persists any buffered telemetry in [dataArray] to app-private internal memory
+     * (`filesDir/experiment_backups/`) using a unique non-overwriting filename before
+     * the in-memory buffer is wiped, guaranteeing no recorded ticks are lost.
+     */
+    internal fun backupBufferToInternalStorage(reason: String): File? {
+        val snapshot: String
+        val count: Int
+        synchronized(bufferLock) {
+            count = dataArray.length()
+            if (count == 0) return null
+            snapshot = dataArray.toString(2)
+        }
+        return try {
+            val backupDir = internalBackupDirProvider().apply { if (!exists()) mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+            val backupFile = DownloadsExporter.uniqueNonOverwritingFile(
+                backupDir,
+                "experiment_backup_${reason}_${stamp}.json"
+            )
+            FileWriter(backupFile, false).use { writer ->
+                writer.write(snapshot)
+                writer.flush()
+            }
+            Log.d("ExperimentDataManager", "Backed up $count buffered ticks to internal storage: ${backupFile.absolutePath}")
+            backupFile
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Log.e("ExperimentDataManager", "Failed to back up buffer ($reason) to internal storage: ${e.message}")
+            null
+        }
+    }
+
     fun startRecording() {
         if (isRecording) return
-        dataArray = JSONArray()
+        closeNdjsonWriter()
+        backupBufferToInternalStorage("before_start")
+        synchronized(bufferLock) {
+            dataArray = JSONArray()
+            lastRecordedStateHash = 0
+            lastRecordTime = 0
+        }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val baseDir = context.getExternalFilesDir(null)
         currentFile = File(baseDir, "experiment_${stamp}.json")
@@ -115,8 +163,6 @@ class ExperimentDataManager(private val context: Context) {
             e.printStackTrace()
             null
         }
-        lastRecordedStateHash = 0
-        lastRecordTime = 0
         isRecording = true
         Log.d("ExperimentDataManager", "Started O(1) append recording to ${currentNdjsonFile?.absolutePath}")
     }
@@ -249,9 +295,11 @@ class ExperimentDataManager(private val context: Context) {
                 put("trigger", if (isStateChange) "event" else "periodic")
             }
 
-            dataArray.put(obj)
-            lastRecordedStateHash = stateHash
-            lastRecordTime = currentTime
+            synchronized(bufferLock) {
+                dataArray.put(obj)
+                lastRecordedStateHash = stateHash
+                lastRecordTime = currentTime
+            }
 
             // O(1) incremental append to NDJSON for crash safety without full-file rewrites
             appendLineToNdjson(obj)
@@ -343,9 +391,10 @@ class ExperimentDataManager(private val context: Context) {
 
     private fun saveFinalJsonFile() {
         try {
+            val serialized = synchronized(bufferLock) { dataArray.toString(2) }
             currentFile?.let { file ->
                 FileWriter(file, false).use { writer ->
-                    writer.write(dataArray.toString(2))
+                    writer.write(serialized)
                     writer.flush()
                 }
             }
@@ -371,7 +420,9 @@ class ExperimentDataManager(private val context: Context) {
     }
 
     fun getRecordedDataArray(): JSONArray {
-        if (dataArray.length() > 0) return dataArray
+        synchronized(bufferLock) {
+            if (dataArray.length() > 0) return dataArray
+        }
         val appDir = context.getExternalFilesDir(null)
         val fileToRead = currentFile?.takeIf { it.exists() }
             ?: appDir?.listFiles { file ->
@@ -412,7 +463,8 @@ class ExperimentDataManager(private val context: Context) {
     }
 
     private fun resolveLatestJsonFileForExport(): File? {
-        if (isRecording && dataArray.length() > 0) {
+        val hasBufferedData = synchronized(bufferLock) { dataArray.length() > 0 }
+        if (isRecording && hasBufferedData) {
             saveFinalJsonFile()
         }
         val direct = currentFile?.takeIf { it.exists() }
@@ -463,11 +515,14 @@ class ExperimentDataManager(private val context: Context) {
 
     fun resetState() {
         closeNdjsonWriter()
+        backupBufferToInternalStorage("before_reset")
         isRecording = false
-        dataArray = JSONArray()
+        synchronized(bufferLock) {
+            dataArray = JSONArray()
+            lastRecordedStateHash = 0
+            lastRecordTime = 0
+        }
         currentFile = null
         currentNdjsonFile = null
-        lastRecordedStateHash = 0
-        lastRecordTime = 0
     }
 }

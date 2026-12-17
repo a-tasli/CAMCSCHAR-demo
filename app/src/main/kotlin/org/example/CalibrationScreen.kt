@@ -73,37 +73,42 @@ fun CalibrationScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = Color.Black
                     )
-                    ParameterRow(
-                        label = "HR Armband ($bleState)",
-                        value = hrValue?.let {
+                    SensorReadinessRow(
+                        label = "HR Armband",
+                        subtitle = bleState,
+                        value = hrValue?.let { "$it BPM" } ?: "Waiting...",
+                        valueSubtitle = hrValue?.let {
                             if (isCalibrating) {
-                                "$it BPM (rest locked: ${String.format(Locale.US, "%.0f", restingHrBpm)})"
+                                "Rest locked: ${String.format(Locale.US, "%.0f", restingHrBpm)} BPM"
                             } else {
-                                "$it BPM (locks on Begin)"
+                                "Locks on Begin"
                             }
-                        } ?: "Waiting..."
+                        }
                     )
+                    HorizontalDivider(color = Color(0xFFE5EAF0))
                     val walkingFeatures = features?.takeIf { it.isWalking }
                     val strideCvText = if (walkingFeatures != null && walkingFeatures.stepCvPercent > 0.0) {
                         String.format(Locale.US, "%.2f %%", walkingFeatures.stepCvPercent)
                     } else {
                         "--"
                     }
-                    ParameterRow(
+                    SensorReadinessRow(
                         label = "Walking Status",
-                        value = if (walkingFeatures != null) {
-                            "Walking (${String.format(Locale.US, "%.0f", walkingFeatures.cadence)} steps/min)"
-                        } else {
-                            "Standing / Idle"
+                        value = if (walkingFeatures != null) "Walking" else "Standing / Idle",
+                        valueSubtitle = walkingFeatures?.let {
+                            "${String.format(Locale.US, "%.0f", it.cadence)} steps/min"
                         }
                     )
-                    ParameterRow(
+                    HorizontalDivider(color = Color(0xFFE5EAF0))
+                    SensorReadinessRow(
                         label = "Live Stride CV",
                         value = strideCvText
                     )
-                    ParameterRow(
+                    HorizontalDivider(color = Color(0xFFE5EAF0))
+                    SensorReadinessRow(
                         label = "Silero VAD Mic",
-                        value = if (isSpeaking) "Speech detected (stay quiet)" else "Quiet"
+                        value = if (isSpeaking) "Speech detected" else "Quiet",
+                        valueSubtitle = if (isSpeaking) "Stay quiet" else null
                     )
                 }
             }
@@ -175,6 +180,53 @@ fun CalibrationScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SensorReadinessRow(
+    label: String,
+    value: String,
+    subtitle: String? = null,
+    valueSubtitle: String? = null
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.Black
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.End
+            )
+            if (valueSubtitle != null) {
+                Text(
+                    text = valueSubtitle,
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    textAlign = TextAlign.End
+                )
             }
         }
     }

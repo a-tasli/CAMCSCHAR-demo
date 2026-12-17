@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @Composable
 fun AssetUtteranceImage(
@@ -109,6 +110,8 @@ fun TourScreen(
     isManualGpsMode: Boolean = false,
     manualLat: Double? = null,
     manualLon: Double? = null,
+    calibrationState: BaselineSnapshot? = null,
+    onResetCalibration: () -> Unit = {},
     onOpenSurvey: () -> Unit = {}
 ) {
     val history by tourManager.history.collectAsState()
@@ -128,6 +131,7 @@ fun TourScreen(
     val isMultimodal = presentationMode == PresentationMode.MULTIMODAL
     val showLargeMap = presentationMode == PresentationMode.AUDIO_FIRST
     var transcriptExpanded by remember { mutableStateOf(true) }
+    var baselineWarningDismissed by remember(calibrationState) { mutableStateOf(false) }
 
     val showEnlargedMap = isAutoMode && (currentArea == "None") && isMultimodal
 
@@ -151,6 +155,57 @@ fun TourScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (calibrationState?.hasNoisyBaselineWarning == true && !baselineWarningDismissed) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                color = Color(0xFFFFF3E0),
+                shape = RoundedCornerShape(12.dp),
+                tonalElevation = 2.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Noisy Gait Baseline (CV₀=%.2f%% ± %.2f%%)",
+                            calibrationState.stepCvPct,
+                            calibrationState.sigmaStepCvPct
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = Color(0xFFE65100)
+                    )
+                    Text(
+                        text = "Locked baseline exceeds recommended bounds (CV₀ > 4.5% or σ > 1.5%), which can mute gait load detection. Re-calibrate with a smooth, continuous 60 s walk.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFBF360C)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { baselineWarningDismissed = true }) {
+                            Text("Dismiss", fontSize = 12.sp, color = Color(0xFFBF360C))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onResetCalibration,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Re-calibrate", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
         Box(modifier = Modifier.weight(1f)) {
             Column(
                 modifier = Modifier
